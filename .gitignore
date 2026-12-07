@@ -1,0 +1,40 @@
+# Secrets and local environment (never commit)
+# .env holds the TomTom key and the NWS contact; .env.example lists the names only.
+.env
+*.env
+.env.*
+!.env.example
+secrets/
+*.pem
+*.key
+id_rsa*
+id_ecdsa*
+id_ed25519*
+
+# Private notes (never commit)
+# *.local.* also covers .claude/settings.local.json and CLAUDE.local.md.
+private/
+*.local.*
+
+# The local database with my saved places, including my home address (never commit)
+data/
+*.db
+*.db-*
+*.sqlite
+*.sqlite-*
+*.sqlite3
+*.sqlite3-*
+
+# Node
+node_modules/
+dist/
+coverage/
+*.tsbuildinfo
+npm-debug.log*
+
+# OS and editor
+.DS_Store
+Thumbs.db
+Desktop.ini
+.vscode/
+.idea/
