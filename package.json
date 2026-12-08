@@ -1,0 +1,14 @@
+{
+  "name": "pretrip",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Check before you drive: when to leave, weather at both ends, what to bring, and what's on the road",
+  "type": "module",
+  "engines": {
+    "node": ">=24.2.0 <25"
+  },
+  "scripts": {
+    "check:apis": "node --env-file=.env scripts/check-apis.ts",
+    "test:check-apis": "node --test scripts/check-apis.test.ts"
+  }
+}
