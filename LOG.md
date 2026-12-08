@@ -74,3 +74,40 @@ What I set out to build, what I asked the agent (Claude Code) for, what was deci
 - All tests pass, and each of 20 deliberate breaks made a test fail. The breaks covered the time zone, each network block, the setup file not loading, test files sharing a process, and the check script's own start-up and protections.
 - Two independent reviews. The security review found nothing. The test review found guarantees that no test proved: that each test file gets its own process, that the check script runs as a command, and that only fetch was blocked. Each now has a test.
 - The dependency check found no packages from outside the npm registry, and npm audit is clean.
+
+### The server and saved places
+
+**Built:** the server (`npm start`, at http://127.0.0.1:4310/) and the first Must item, saved places. The page lists them, adds one from a name and an address (TomTom looks the address up once, when it's saved), and deletes one with a second click to confirm.
+
+**Decided:**
+
+- **The server starts without keys.** The page then says which source isn't set up. A setting that is present but wrong, such as a bad port, stops it with a message that names the variable without repeating its value.
+- **A web page open in the same browser can't use the server.** The server only listens on 127.0.0.1, but any web page in the browser can still send it requests. So:
+  - every request must be addressed to 127.0.0.1 or localhost on its own port, which stops DNS rebinding;
+  - the API refuses requests that the browser marks as coming from another site;
+  - saves must be sent as JSON, which an HTML form can't send;
+  - no response allows another site to read it;
+  - the page allows only its own script and style (Content-Security-Policy), and tells the browser it never needs location.
+- **Places are checked strictly.** A name is at most 40 characters and an address at most 200, with letters, numbers, spaces and simple punctuation only. Anything else is refused with a plain message, before TomTom is called. A name can be saved once, ignoring case. There are at most 50 places.
+- **TomTom requests are counted per UTC day**, before each is sent, and stop at 2,000. A failed request still counts, as it does at TomTom.
+- **TomTom's text is treated as untrusted.** A matched address is checked for shape and length, control characters are removed, the key is removed in case a response ever quotes the request, and the page shows it as text, never HTML.
+- **The log names places, never addresses.** It also never prints an error's own message, only its kind.
+- **The page is tested in a real browser without a new dependency.** `npm run test:browser` drives the Edge or Chrome already installed, over its DevTools protocol. I chose this over adding a simulated-browser library.
+- **Tests can't touch my real data.** The test setup refuses any write, folder creation or delete in `data/` and in the recordings folder, and any request to pretrip's own port. This applies in the test process and in every Node process a test starts.
+
+**How saved places were verified:**
+
+- 299 offline tests. They run the real app on a real port with a real database, with only TomTom faked. The server and the tests build the app through the same function, so the tests check the real wiring, and one test runs `npm start`'s own entry file in a separate process. Each abuse case from a threat model written before the code has its own test, such as a forged Host, a request from another site, a form post, an oversized body, a hostile TomTom answer, or a key quoted back.
+- `npm run test:browser`: 21 checks in headless Edge. It adds, refuses and deletes places through the form, needs a second click to delete, and keeps a saved place after a reload. A matched address containing an HTML tag with a script is shown as plain text and never runs.
+- A walk of the page at three widths, in light and dark, found no layout, contrast, keyboard or console problems.
+- A live run of the real server with no keys: it served the page, explained why a save couldn't work, and refused a forged Host.
+- Deliberate breaks: across four mutation runs, every one of 152 breaks of a protection, in the server, the page or the test guards, made a test fail.
+- The tests found one leak before any review: a TomTom answer that quoted the request URL would have shown the key on the page. Fixed by removing the key from all TomTom text.
+- Three rounds of independent review, each with a security reviewer and a test reviewer.
+  - The security reviewers found nothing in any round. Four hardening suggestions were taken: the form never puts an address in the URL; hidden or control characters can't hide the key from removal; a refused request still carries the security headers; and errors on `/API/` are answered like the API's.
+  - The test reviewers found protections that no test proved. Examples: the real daily limit, the 5-second timeout and the clock as the real server sets them up; the server's start-up file; exact Origin matching; unreadable requests; and tests that could have touched real files if the code were broken. Each now has a test, proven by breaking it on purpose.
+  - After the third round, I decided against a fourth. The next piece gets its own reviews, which read this code again.
+
+**Dropped:** nothing from the plan.
+
+**Result:** the toolchain and saved places are done. **Next:** the trip check (leave-by with an arrive-by time, and the leave-now view), then weather at both ends and what to wear or bring.

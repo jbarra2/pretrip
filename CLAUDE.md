@@ -6,15 +6,21 @@ The log of plans and changes is [LOG.md](LOG.md). Add to it at the end of every 
 
 ## Status
 
-Early. The outside-API check in `scripts/` passes with real keys, and the toolchain (type-checking and vitest) is set up. The app itself is being built, starting with saved places.
+Being built. The outside-API check in `scripts/` passes with real keys. The server serves the page, and saved places work (add, list, delete, each geocoded once). Next on the Must list: the trip check.
+
+Layout: `src/` is the server (`server.ts` starts it, `app.ts` holds the routes and request checks), `public/` is the page, and `test/` holds the HTTP-level tests and their helpers (unit tests sit next to their code in `src/`).
 
 ## Run and test
 
 One-time setup: copy `.env.example` to `.env` and fill it in, then turn on the hooks with `git config core.hooksPath .githooks`.
 
+- `npm start`: serves the page at `http://127.0.0.1:4310/` (`PORT` in `.env` changes the port), reading `.env` if there is one. A missing key doesn't stop it: the page says which source isn't set up. A setting that is present but wrong stops it with a message naming the variable. Saved places go in `data/pretrip.db` (`PRETRIP_DATA_DIR` moves it).
+
 - `npm run check:apis`: calls TomTom and NWS for a made-up sample trip, using the keys in `.env`, and prints the fields the app will use. Add `-- --save` to also record each response in `test/fixtures/recorded/`, with the key and User-Agent removed. Only the NWS recordings (`nws-*.json`) may be committed, and only after reading them. TomTom's responses are not republished: TomTom fixtures are written by hand, modelled on the recorded shapes, and the `tomtom-*.json` recordings stay local.
 - `npm run verify`: the single check before a commit. It type-checks everything, then runs every test.
 - `npm test`: the tests only (vitest). Every test file runs in its own process, with the machine's time zone set to `Pacific/Auckland`, and with `fetch`, `node:http` and `node:https` refusing every host but `127.0.0.1` (`test/setup.ts`). So a time shown in the wrong zone, or a request to a live API, fails. The app's own outside calls go through `fetch` only.
+- `npm run test:browser`: clicks through the page in headless Edge or Chrome (whichever is installed; `BROWSER` points to another), against the real app with a temp database and a made-up TomTom. It needs a browser, so it is separate from `verify`; run it after any change to `public/`.
+- Tests may not write, create or delete anything in `data/` or `test/fixtures/recorded/`, and may not reach pretrip's own port: `test/setup.ts` refuses it, in the test process and in every Node process a test starts.
 - `sh .githooks/test.sh`: tests the git hooks. Run it after any change to them.
 
 ## Stack

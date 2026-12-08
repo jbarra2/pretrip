@@ -8,9 +8,11 @@
     "node": ">=24.2.0 <25"
   },
   "scripts": {
+    "start": "node --env-file-if-exists=.env src/server.ts",
     "check:apis": "node --env-file=.env scripts/check-apis.ts",
     "test": "vitest run",
-    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test:browser": "node --import ./test/setup.ts test/browser/page.ts",
+    "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.public.json",
     "verify": "npm run typecheck && npm test"
   },
   "dependencies": {

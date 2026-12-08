@@ -3,11 +3,18 @@
 // This file must not import test/setup.ts: importing it would run it, and the
 // tests would pass even if vitest stopped loading it for every file.
 
+import { execFile } from 'node:child_process';
+import fs, { mkdirSync } from 'node:fs';
+import fsp, { mkdir, writeFile } from 'node:fs/promises';
 import { createServer, get as httpGet, request as httpRequest } from 'node:http';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { get as httpsGet, request as httpsRequest } from 'node:https';
 import type { AddressInfo } from 'node:net';
+import { connect as tlsConnect } from 'node:tls';
 import { isMainThread } from 'node:worker_threads';
 import { describe, expect, test } from 'vitest';
+import { ROOT } from './guards.ts';
 
 describe('test setup', () => {
   test('each test file runs in its own process, not a worker thread', () => {
@@ -55,6 +62,71 @@ describe('test setup', () => {
     const err = await fetch('https://tripwire.invalid/x?key=SECRET-KEY').catch((e: unknown) => e);
     expect(err).toBeInstanceOf(Error);
     expect((err as Error).message).not.toContain('SECRET-KEY');
+  });
+
+  // The real server may be running on pretrip's port, so this never dials it.
+  // A child process is told a decoy port of ours is PORT, and must refuse it,
+  // by fetch and by node:http, before anything reaches the decoy.
+  test("the server's own PORT is refused, by fetch and node:http, before anything is sent", { timeout: 30000 }, async () => {
+    let hits = 0;
+    const decoy = createServer((_req, res) => {
+      hits += 1;
+      res.end('{}');
+    });
+    await new Promise<void>((resolve) => decoy.listen(0, '127.0.0.1', resolve));
+    const { port } = decoy.address() as AddressInfo;
+    try {
+      const script = [
+        "import http from 'node:http';",
+        'const out = [];',
+        "await fetch(`http://127.0.0.1:${process.env.PORT}/`).then(() => out.push('fetch reached'), (e) => out.push(e.message));",
+        "try { http.request({ host: '127.0.0.1', port: process.env.PORT, path: '/' }).end(); out.push('http reached'); } catch (e) { out.push(e.message); }",
+        "try { http.request({ host: '127.0.0.1', port: '0' + process.env.PORT, path: '/' }).end(); out.push('http reached'); } catch (e) { out.push(e.message); }",
+        'console.log(JSON.stringify(out));',
+      ].join('\n');
+      const setup = pathToFileURL(path.join(import.meta.dirname, 'setup.ts')).href;
+      const stdout = await new Promise<string>((resolve, reject) => {
+        execFile(process.execPath, ['--import', setup, '--input-type=module', '-e', script], { env: { ...process.env, PORT: String(port) }, timeout: 20000 }, (err, out) =>
+          err ? reject(err) : resolve(out),
+        );
+      });
+      const results = JSON.parse(stdout.trim().split('\n').at(-1) ?? '[]') as string[];
+      expect(results).toEqual([
+        `tests must stay offline (tried http://127.0.0.1:${port})`,
+        `tests must stay offline (tried http://127.0.0.1:${port})`,
+        `tests must stay offline (tried http://127.0.0.1:0${port})`,
+      ]);
+      expect(hits).toBe(0);
+    } finally {
+      decoy.closeAllConnections();
+      await new Promise((resolve) => decoy.close(resolve));
+    }
+  });
+
+  // These paths hold a NUL byte, which Node itself refuses before it touches
+  // the disk. With the guard working, the guard's own error comes first; with
+  // it broken, Node's error does. Either way nothing is written.
+  test('nothing may be written, created or deleted in data/ or test/fixtures/recorded/', async () => {
+    const inData = path.join(ROOT, 'data', 'guard\0test');
+    const inRecorded = path.join(ROOT, 'test', 'fixtures', 'recorded', 'guard\0test.json');
+    const message = 'tests must not change data/ or test/fixtures/recorded/';
+    expect(() => mkdirSync(inData, { recursive: true })).toThrow(message);
+    expect(() => fs.writeFileSync(inData, 'x')).toThrow(message);
+    expect(() => fs.rmSync(inData)).toThrow(message);
+    expect(() => fs.renameSync(path.join(ROOT, 'no-such-file\0'), inData)).toThrow(message);
+    await expect(mkdir(inRecorded, { recursive: true })).rejects.toThrow(message);
+    await expect(writeFile(inRecorded, 'x')).rejects.toThrow(message);
+    await expect(fsp.rm(inRecorded)).rejects.toThrow(message);
+    await expect(fsp.unlink(inData)).rejects.toThrow(message);
+  });
+
+  test('TLS connections are refused', () => {
+    expect(() => tlsConnect({ host: 'tripwire.invalid', port: 443 })).toThrow('tests must stay offline (tried a TLS connection)');
+  });
+
+  test('node:http options that override the URL are checked too', () => {
+    expect(() => httpRequest('http://127.0.0.1/', { host: 'tripwire.invalid' })).toThrow('tests must stay offline (tried http://tripwire.invalid)');
+    expect(() => httpGet('http://127.0.0.1/', { hostname: 'tripwire.invalid' })).toThrow('tests must stay offline');
   });
 
   test('node:http is refused except to 127.0.0.1, and node:https always', () => {

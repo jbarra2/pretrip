@@ -7,8 +7,10 @@ Runs on your own machine with your own free API keys. It never tracks your locat
 
 ## Setup
 
-Needs Node 24.
+Needs Node 24. Run the commands below from the project folder.
 
 1. Copy `.env.example` to `.env` and fill it in: a free TomTom API key, and a User-Agent for the National Weather Service such as `pretrip (you@example.com)`.
 2. Turn on the repo's git hooks: `git config core.hooksPath .githooks`
-3. Check that both APIs answer: `npm run check:apis`
+3. Install the packages: `npm install`
+4. Check that both APIs answer: `npm run check:apis`
+5. Start it: `npm start`, then open http://127.0.0.1:4310/ and add your places.

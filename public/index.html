@@ -1,0 +1,44 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>Pretrip</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/style.css">
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+  <header class="top">
+    <h1>Pretrip</h1>
+    <p class="tagline">Check before you drive.</p>
+  </header>
+
+  <main>
+    <div id="notes" class="notes" role="status" aria-live="polite"></div>
+
+    <section class="card" aria-labelledby="places-heading">
+      <h2 id="places-heading">Saved places</h2>
+      <p id="places-empty" class="muted" hidden>No saved places yet. Add where you start and where you drive to.</p>
+      <p id="places-error" class="error" hidden></p>
+      <ul id="places-list" class="places"></ul>
+
+      <form id="add-place" class="add-place" method="post" autocomplete="off">
+        <h3>Add a place</h3>
+        <div class="field">
+          <label for="place-name">Name</label>
+          <input id="place-name" name="name" type="text" maxlength="40" required placeholder="Home" spellcheck="false">
+        </div>
+        <div class="field">
+          <label for="place-address">Address</label>
+          <input id="place-address" name="address" type="text" maxlength="200" required placeholder="Street, city and state" aria-describedby="address-hint" spellcheck="false">
+          <p id="address-hint" class="hint">Looked up once with TomTom when you save. Stored only on this computer.</p>
+        </div>
+        <button type="submit" id="add-button">Save place</button>
+        <p id="add-status" class="form-status" role="status" aria-live="polite"></p>
+      </form>
+    </section>
+  </main>
+</body>
+</html>
