@@ -516,6 +516,10 @@ export const realFetch: FetchLike = (url, init) => fetch(url, init);
 
 export const RECORDING_NOTE = 'Recording each response in test/fixtures/recorded/ (key and User-Agent removed).';
 
+export function defaultRecordDir(): string {
+  return path.join(import.meta.dirname, '..', 'test', 'fixtures', 'recorded');
+}
+
 // The command line: returns the exit code (0 all passed, 1 a check failed, 2
 // bad arguments). Tests may pass their own fetch, clock and recording folder.
 export async function main(
@@ -529,7 +533,7 @@ export async function main(
     io.error(args.usage);
     return 2;
   }
-  const dir = opts.recordDir ?? path.join(import.meta.dirname, '..', 'test', 'fixtures', 'recorded');
+  const dir = opts.recordDir ?? defaultRecordDir();
   const save = args.save
     ? async (fileName: string, text: string) => {
         await mkdir(dir, { recursive: true });

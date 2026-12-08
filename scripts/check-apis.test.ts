@@ -1,15 +1,17 @@
 // Tests for the outside-API check. They never touch the outside network: the
 // checks get a fake fetch that answers with made-up responses, and the real
 // fetch may only reach a test server on 127.0.0.1.
-// Run: npm run test:check-apis
+// Run: npm test
 
+import { execFile } from 'node:child_process';
 import { mkdtemp, readdir, rm } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { describe, test } from 'node:test';
+import { pathToFileURL } from 'node:url';
 import assert from 'node:assert/strict';
+import { describe, test } from 'vitest';
 import type { Deps } from './check-apis.ts';
 
 // Tripwire: anything that reaches for the real network is recorded and fails.
@@ -29,11 +31,14 @@ globalThis.fetch = async (input: string | URL | Request, init?: RequestInit) => 
 };
 
 // A machine time zone far from Los Angeles, so any time shown in the machine's
-// zone instead of the place's zone fails the assertions below. node --test
-// runs each file in its own process, so this does not leak.
+// zone instead of the place's zone fails the assertions below. The test setup
+// file sets it too; it is repeated here so this file doesn't depend on it.
+// vitest runs each file in its own process, so this does not leak.
 process.env.TZ = 'Pacific/Auckland';
 
-const { RECORDING_NOTE, USAGE, arriveByTomorrow, main, nwsCoord, parseArgs, realFetch, runChecks } = await import('./check-apis.ts');
+const { RECORDING_NOTE, USAGE, arriveByTomorrow, defaultRecordDir, main, nwsCoord, parseArgs, realFetch, runChecks } = await import('./check-apis.ts');
+// Loading the script must not run it (it runs only as the command itself).
+const exitCodeAfterImport = process.exitCode;
 
 // The key has characters that URL encoding changes, like a real key could.
 const KEY = 'FAKE+TOMTOM/KEY-FOR-TESTS';
@@ -313,8 +318,10 @@ describe('a run where both APIs answer', () => {
 
     const leaveNow = calls.filter((c) => c.url.pathname.startsWith('/routing/1/calculateRoute/') && !c.url.searchParams.has('arriveAt'));
     assert.equal(leaveNow.length, 1);
-    assert.equal(leaveNow[0].url.searchParams.has('departAt'), false);
-    assert.equal(leaveNow[0].url.searchParams.get('computeTravelTimeFor'), 'all');
+    const [only] = leaveNow;
+    assert.ok(only);
+    assert.equal(only.url.searchParams.has('departAt'), false);
+    assert.equal(only.url.searchParams.get('computeTravelTimeFor'), 'all');
   });
 
   test('a refused TomTom arrival is not used to pick the forecast hour', async () => {
@@ -1030,6 +1037,45 @@ describe("the real fetch, against a test server on 127.0.0.1", () => {
         ['TimeoutError', 'AbortError'].includes(err.name),
       );
     });
+  });
+});
+
+describe('the script as a command, in its own Node process', () => {
+  // Node runs the script directly here, not through vitest. The keys are set
+  // empty, so no check makes a request; the setup file's tripwires load first
+  // all the same.
+  function runScript(args: string[]): Promise<{ code: number; stdout: string; stderr: string }> {
+    const setup = pathToFileURL(path.join(import.meta.dirname, '..', 'test', 'setup.ts')).href;
+    return new Promise((resolve) => {
+      execFile(
+        process.execPath,
+        ['--import', setup, path.join(import.meta.dirname, 'check-apis.ts'), ...args],
+        { env: { ...process.env, TOMTOM_API_KEY: '', NWS_USER_AGENT: '' }, timeout: 30000 },
+        (err, stdout, stderr) => resolve({ code: err ? Number((err as { code?: unknown }).code) : 0, stdout, stderr }),
+      );
+    });
+  }
+
+  test('importing the script does not run it', () => {
+    assert.equal(exitCodeAfterImport, undefined);
+  });
+
+  test('runs the checks and exits 1 when they fail', { timeout: 30000 }, async () => {
+    const { code, stdout } = await runScript([]);
+    assert.equal(code, 1);
+    assert.ok(stdout.includes('0 of 5 checks passed.'), stdout);
+    assert.ok(stdout.includes('TOMTOM_API_KEY is not set'), stdout);
+  });
+
+  test('reads its own arguments: a bad one prints the usage and exits 2', { timeout: 30000 }, async () => {
+    const { code, stdout, stderr } = await runScript(['--bogus']);
+    assert.equal(code, 2);
+    assert.equal(stderr.trim(), USAGE);
+    assert.equal(stdout, '');
+  });
+
+  test('records into test/fixtures/recorded/ by default', () => {
+    assert.equal(defaultRecordDir(), path.resolve('test', 'fixtures', 'recorded'));
   });
 });
 

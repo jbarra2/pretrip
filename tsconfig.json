@@ -1,0 +1,24 @@
+{
+  // Type-checking only: Node 24 runs the .ts files directly by stripping types,
+  // so nothing is emitted, imports keep their .ts extension, and only syntax
+  // that can be erased is allowed (no enums, namespaces or parameter properties).
+  "compilerOptions": {
+    "target": "es2024",
+    "lib": ["es2024"],
+    "module": "nodenext",
+    "moduleResolution": "nodenext",
+    "types": ["node"],
+    "noEmit": true,
+    "allowImportingTsExtensions": true,
+    "erasableSyntaxOnly": true,
+    "verbatimModuleSyntax": true,
+    "isolatedModules": true,
+    "strict": true,
+    "noUncheckedIndexedAccess": true,
+    "noImplicitOverride": true,
+    "noImplicitReturns": true,
+    "noFallthroughCasesInSwitch": true,
+    "skipLibCheck": true
+  },
+  "include": ["src", "scripts", "test", "vitest.config.ts"]
+}

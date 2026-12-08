@@ -6,26 +6,27 @@ The log of plans and changes is [LOG.md](LOG.md). Add to it at the end of every 
 
 ## Status
 
-Early. The only code so far is the outside-API check in `scripts/`. The app itself is not scaffolded yet.
+Early. The outside-API check in `scripts/` passes with real keys, and the toolchain (type-checking and vitest) is set up. The app itself is being built, starting with saved places.
 
 ## Run and test
 
 One-time setup: copy `.env.example` to `.env` and fill it in, then turn on the hooks with `git config core.hooksPath .githooks`.
 
 - `npm run check:apis`: calls TomTom and NWS for a made-up sample trip, using the keys in `.env`, and prints the fields the app will use. Add `-- --save` to also record each response in `test/fixtures/recorded/`, with the key and User-Agent removed. Only the NWS recordings (`nws-*.json`) may be committed, and only after reading them. TomTom's responses are not republished: TomTom fixtures are written by hand, modelled on the recorded shapes, and the `tomtom-*.json` recordings stay local.
-- `npm run test:check-apis`: the check script's offline tests (Node's test runner for now; they move to vitest with the scaffold).
+- `npm run verify`: the single check before a commit. It type-checks everything, then runs every test.
+- `npm test`: the tests only (vitest). Every test file runs in its own process, with the machine's time zone set to `Pacific/Auckland`, and with `fetch`, `node:http` and `node:https` refusing every host but `127.0.0.1` (`test/setup.ts`). So a time shown in the wrong zone, or a request to a live API, fails. The app's own outside calls go through `fetch` only.
 - `sh .githooks/test.sh`: tests the git hooks. Run it after any change to them.
 
 ## Stack
 
-- TypeScript on Node 24 (the `engines` field in `package.json`).
+- TypeScript on Node 24 (the `engines` field in `package.json`). Node runs the `.ts` files directly, so there is no build step: `tsc` only type-checks, imports keep their `.ts` extension, and only syntax Node can strip is allowed (no enums, namespaces or parameter properties).
 - Express backend. It makes every outside call, so keys never reach the browser.
 - One plain page (HTML, CSS, a small script, no framework), served by Express.
-- SQLite through better-sqlite3, for saved places and the daily request counter.
+- SQLite through better-sqlite3, for saved places and the daily request counter. The package ships a prebuilt binary for each platform and opts out of compiling (`"gypfile": false`). If npm warns that its `node-gyp rebuild` install script isn't approved, leave it unapproved: nothing needs building.
 - zod for validation, vitest for tests.
 - A hand-written OpenAPI spec rendered with Scalar.
 
-Ask before adding any dependency not listed here.
+Ask before adding any dependency not listed here. Versions are pinned exactly (`npm install --save-exact`).
 
 ## Rules that don't change
 

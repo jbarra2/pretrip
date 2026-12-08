@@ -51,3 +51,26 @@ What I set out to build, what I asked the agent (Claude Code) for, what was deci
 - A live run with a fake TomTom key: NWS answered for the sample destination, and TomTom refused the key with a 401 without the key appearing anywhere in the output.
 
 **Result:** the check is ready. **Next:** I run `npm run check:apis` with my real key and share the output. If all five checks pass, the next session scaffolds the project and builds the Must list.
+
+## 2026-12-08: the real-key check, the toolchain, and saved places
+
+**Set out to:** confirm the API check with my real keys, then start building: the TypeScript toolchain first, then the Must list in order, starting with saved places.
+
+**The real-key check passed, 5 of 5.** The first run passed all three TomTom checks (TomTom kept to the arrive-by time). Both NWS checks failed only because the NWS User-Agent wasn't set yet. With it set, all five passed.
+
+**Asked the agent for:** "Start step 6": set up the project, then build the Must list.
+
+**Decided:**
+
+- **Exact versions** of the planned stack: Express 5.3, better-sqlite3 13.2, zod 4.6, TypeScript 7.0 and vitest 5.1, all stable releases. Every version is pinned exactly.
+- **No build step.** Node 24 runs the TypeScript directly, and `tsc` only type-checks.
+- **better-sqlite3's install script stays off.** npm 11 asks before running a package's install script, and better-sqlite3 already ships a prebuilt binary for each platform, so nothing needs compiling.
+- **The check script's tests moved to vitest unchanged.** Every test file now runs in its own process with the machine set to Auckland's time zone, so a time worked out in the machine's zone instead of the place's zone fails. Requests through `fetch`, `node:http` and `node:https` are refused unless they go to 127.0.0.1, so no test can reach a live API.
+- **TomTom recordings stay out of git** through `.gitignore`, so a `--save` run on any copy can't be committed by accident. The NWS recordings will be committed with the weather work, after reading them.
+
+**How the toolchain was verified:**
+
+- The first type-check found two unchecked list reads in the tests, now fixed, and it is clean.
+- All tests pass, and each of 20 deliberate breaks made a test fail. The breaks covered the time zone, each network block, the setup file not loading, test files sharing a process, and the check script's own start-up and protections.
+- Two independent reviews. The security review found nothing. The test review found guarantees that no test proved: that each test file gets its own process, that the check script runs as a command, and that only fetch was blocked. Each now has a test.
+- The dependency check found no packages from outside the npm registry, and npm audit is clean.
