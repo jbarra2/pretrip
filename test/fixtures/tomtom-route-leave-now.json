@@ -1,0 +1,41 @@
+{
+  "formatVersion": "0.0.12",
+  "routes": [
+    {
+      "summary": {
+        "lengthInMeters": 50211,
+        "travelTimeInSeconds": 2880,
+        "trafficDelayInSeconds": 0,
+        "trafficLengthInMeters": 0,
+        "departureTime": "2026-12-08T10:12:07-08:00",
+        "arrivalTime": "2026-12-08T11:00:07-08:00",
+        "noTrafficTravelTimeInSeconds": 2460,
+        "historicTrafficTravelTimeInSeconds": 2790,
+        "liveTrafficIncidentsTravelTimeInSeconds": 2880
+      },
+      "legs": [
+        {
+          "summary": {
+            "lengthInMeters": 50211,
+            "travelTimeInSeconds": 2880,
+            "trafficDelayInSeconds": 0,
+            "trafficLengthInMeters": 0,
+            "departureTime": "2026-12-08T10:12:07-08:00",
+            "arrivalTime": "2026-12-08T11:00:07-08:00",
+            "noTrafficTravelTimeInSeconds": 2460,
+            "historicTrafficTravelTimeInSeconds": 2790,
+            "liveTrafficIncidentsTravelTimeInSeconds": 2880
+          }
+        }
+      ],
+      "sections": [
+        {
+          "startPointIndex": 0,
+          "endPointIndex": 0,
+          "sectionType": "TRAVEL_MODE",
+          "travelMode": "car"
+        }
+      ]
+    }
+  ]
+}

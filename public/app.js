@@ -103,12 +103,132 @@ function renderPlaces(places) {
   }
 }
 
+// ---------------------------------------------------------------------------
+// Trip check
+
+/**
+ * Fills a place picker. A place the person picked stays picked while it is
+ * saved; otherwise the picker shows the place at the fallback position. (A
+ * picker with one option selects it by itself, which is not a choice.)
+ * @param {HTMLSelectElement} select
+ * @param {Place[]} places
+ * @param {number} fallback index to pick when there is no choice yet
+ */
+function fillPicker(select, places, fallback) {
+  const kept = select.dataset.chosen === 'true' ? select.value : '';
+  select.replaceChildren();
+  for (const place of places) {
+    const option = /** @type {HTMLOptionElement} */ (make('option', undefined, place.name));
+    option.value = String(place.id);
+    select.append(option);
+  }
+  if (kept && places.some((p) => String(p.id) === kept)) select.value = kept;
+  else {
+    select.dataset.chosen = 'false';
+    if (places[fallback]) select.value = String(places[fallback].id);
+  }
+}
+
+/** @param {Place[]} places */
+function renderTripPickers(places) {
+  const enough = places.length >= 2;
+  el('trip-form').hidden = !enough;
+  el('trip-need-places').hidden = enough;
+  if (!enough) el('trip-result').hidden = true;
+  fillPicker(/** @type {HTMLSelectElement} */ (el('trip-from')), places, 0);
+  fillPicker(/** @type {HTMLSelectElement} */ (el('trip-to')), places, 1);
+}
+
+/** @param {number} minutes */
+function duration(minutes) {
+  if (minutes < 60) return `${minutes} min`;
+  const rest = minutes % 60;
+  return rest === 0 ? `${Math.floor(minutes / 60)} hr` : `${Math.floor(minutes / 60)} hr ${rest} min`;
+}
+
+/** @param {{ time: string, day: string, today: boolean }} when */
+function moment(when) {
+  return when.today ? when.time : `${when.time} (${when.day})`;
+}
+
+/**
+ * Shows a trip answer. Every piece of text is set with textContent.
+ * @param {any} trip
+ */
+function renderTrip(trip) {
+  const details = el('trip-details');
+  const notes = el('trip-notes');
+  details.replaceChildren();
+  notes.replaceChildren();
+  /** @param {string} text */
+  const detail = (text) => details.append(make('li', undefined, text));
+
+  let headline = `No route from ${trip.from.name} to ${trip.to.name} right now.`;
+  const leave = trip.leave;
+  if (leave?.kind === 'leave-by') {
+    headline = `Leave by ${moment(leave)}`;
+  } else if (leave?.kind === 'leave-now') {
+    if (!leave.arrival) headline = 'Leave now. Your leave-by time has passed.';
+    else if (leave.lateMinutes > 0) headline = `Leave now. You'll arrive about ${leave.lateMinutes} min late, at ${leave.arrival.time}.`;
+    else headline = `Leave now. You'll arrive about ${leave.arrival.time}, with ${leave.spareMinutes} min to spare.`;
+  } else if (trip.now) {
+    headline = `${duration(trip.now.travelMinutes)} to ${trip.to.name}. Leave now to arrive about ${moment(trip.now.arrival)}.`;
+  }
+  el('trip-headline').textContent = headline;
+
+  if (trip.arriveBy) {
+    detail(`Arrive at ${trip.to.name} by ${moment(trip.arriveBy)}.`);
+    if (leave?.kind === 'leave-by') {
+      detail(`Expected drive then: ${duration(leave.travelMinutes)}. Includes your ${trip.bufferMinutes} min buffer.`);
+    }
+  }
+  if (trip.now) {
+    detail(`Trip time now: ${duration(trip.now.travelMinutes)}, ${trip.now.miles} mi.`);
+    if (trip.now.trafficMinutes !== null) {
+      detail(trip.now.trafficMinutes > 0 ? `Traffic is adding ${duration(trip.now.trafficMinutes)}.` : 'No traffic delay right now.');
+    }
+    if (trip.arriveBy && leave?.kind === 'leave-by') detail(`Leaving now would arrive about ${moment(trip.now.arrival)}.`);
+  }
+  for (const text of trip.notes) notes.append(make('p', 'note', text));
+  el('trip-result').hidden = false;
+}
+
+function setUpTripForm() {
+  const form = /** @type {HTMLFormElement} */ (el('trip-form'));
+  const button = /** @type {HTMLButtonElement} */ (el('trip-button'));
+  const status = el('trip-status');
+  for (const id of ['trip-from', 'trip-to']) {
+    const select = /** @type {HTMLSelectElement} */ (el(id));
+    select.addEventListener('change', () => (select.dataset.chosen = 'true'));
+  }
+  form.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const data = new FormData(form);
+    const query = new URLSearchParams({ from: String(data.get('from') ?? ''), to: String(data.get('to') ?? '') });
+    const arriveBy = String(data.get('arriveBy') ?? '');
+    if (arriveBy) query.set('arriveBy', arriveBy.slice(0, 5));
+    button.disabled = true;
+    status.textContent = 'Checking the route...';
+    try {
+      renderTrip(await api(`/api/trip?${query}`, { headers: { 'X-Pretrip': '1' } }));
+      status.textContent = '';
+    } catch (err) {
+      el('trip-result').hidden = true;
+      status.textContent = err instanceof Error ? err.message : String(err);
+    } finally {
+      button.disabled = false;
+    }
+  });
+}
+
 async function loadPlaces() {
   const error = el('places-error');
   try {
     const body = await api('/api/places');
     error.hidden = true;
-    renderPlaces(Array.isArray(body?.places) ? body.places : []);
+    const places = Array.isArray(body?.places) ? body.places : [];
+    renderPlaces(places);
+    renderTripPickers(places);
   } catch (err) {
     error.textContent = err instanceof Error ? err.message : String(err);
     error.hidden = false;
@@ -158,5 +278,6 @@ async function loadStatus() {
 }
 
 setUpAddForm();
+setUpTripForm();
 void loadStatus();
 void loadPlaces();

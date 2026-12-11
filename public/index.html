@@ -18,6 +18,35 @@
   <main>
     <div id="notes" class="notes" role="status" aria-live="polite"></div>
 
+    <section class="card" aria-labelledby="trip-heading">
+      <h2 id="trip-heading">Trip check</h2>
+      <p id="trip-need-places" class="hint">Save at least two places below to check a trip.</p>
+      <form id="trip-form" class="trip-form" autocomplete="off" hidden>
+        <div class="field-row">
+          <div class="field">
+            <label for="trip-from">From</label>
+            <select id="trip-from" name="from" required></select>
+          </div>
+          <div class="field">
+            <label for="trip-to">To</label>
+            <select id="trip-to" name="to" required></select>
+          </div>
+        </div>
+        <div class="field">
+          <label for="trip-arrive">Arrive by (optional)</label>
+          <input id="trip-arrive" name="arriveBy" type="time" aria-describedby="arrive-hint">
+          <p id="arrive-hint" class="hint">Leave it empty to see the trip if you leave now.</p>
+        </div>
+        <button type="submit" id="trip-button">Check trip</button>
+        <p id="trip-status" class="form-status" role="status" aria-live="polite"></p>
+      </form>
+      <div id="trip-result" class="trip-result" hidden>
+        <p id="trip-headline" class="headline"></p>
+        <ul id="trip-details" class="details"></ul>
+        <div id="trip-notes"></div>
+      </div>
+    </section>
+
     <section class="card" aria-labelledby="places-heading">
       <h2 id="places-heading">Saved places</h2>
       <p id="places-empty" class="muted" hidden>No saved places yet. Add where you start and where you drive to.</p>

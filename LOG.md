@@ -111,3 +111,36 @@ What I set out to build, what I asked the agent (Claude Code) for, what was deci
 **Dropped:** nothing from the plan.
 
 **Result:** the toolchain and saved places are done. **Next:** the trip check (leave-by with an arrive-by time, and the leave-now view), then weather at both ends and what to wear or bring.
+
+## 2026-12-08 (evening): the trip check
+
+**Asked the agent for:** "Do what you can in that time and try to be at a clean commit point", in a 90-minute block, starting with a flaky start-up test and then the next Must item, the trip check.
+
+**Built:** a Trip check card on the page. Pick where you start and where you're going, and optionally an arrive-by time. Without one, it shows the trip time now, what traffic is adding, the distance and when you'd arrive. With one, it shows "Leave by 3:45 PM", or, if that time has passed, "Leave now" and how late you'd be or how many minutes you'd have to spare.
+
+**Decided:**
+
+- **Two TomTom routes for an arrive-by trip.** One with `arriveAt`, whose departure time minus my buffer is the leave-by time, and one leaving now, for the trip time and traffic right now. The API check showed that for a future trip TomTom's "traffic delay" field is 0 even when traffic adds half an hour, so traffic is worked out as the travel time minus the no-traffic time, from the route leaving now.
+- **The buffer is a setting,** `PRETRIP_BUFFER_MINUTES` (0 to 120, default 10). The leave-by time is rounded down to the minute, so leaving at the minute shown is never late.
+- **The whole buffer is kept even when TomTom's timing is a little off.** TomTom's arrival for an arrive-by route may land up to 5 minutes from the time asked. If it lands after, the leave-by time moves earlier by as much. If it lands before, nothing changes, since that only adds to the buffer. (Found by the second test review.)
+- **An arrive-by time means its next occurrence,** today if it's still ahead, otherwise tomorrow, in the destination's time zone. Every place uses Los Angeles time for now; each place gets its own zone from the weather service with the weather piece. The days clocks change are tested, and results don't depend on the machine's time zone.
+- **Routes are kept for 3 minutes,** keyed by the two places' positions and the arrive-by time, so a place deleted and saved again can't get an old route. Two checks at once share one request, a failed request isn't kept, and the cache holds at most 100 routes.
+- **One route failing doesn't break the check.** The answer still names the places and the arrive-by time, and a plain note says what's missing and why, for example "Traffic unavailable right now (TomTom: timed out)" or that the daily limit is reached.
+- **TomTom's answer is checked before use:** whole seconds up to a week, a sane length, dates with their offset, an arrival not before the departure, and an arrive-by route that really arrives within 5 minutes of the time asked.
+- **A trip check must carry an `X-Pretrip: 1` header,** which the page sends. A trip check spends TomTom requests, and another web page can't add that header, so it can't spend them. (Raised by the security review.)
+- **The flaky start-up test** waited only for the server's first log line, while the lines after it could arrive a moment later. It now waits for each line it checks.
+
+**How the trip check was verified:**
+
+- `npm run verify`: the type-check and 420 offline tests. The trip tests run the real app on a real port with a made-up TomTom, and cover each abuse case from a threat model written before the code: unknown, repeated or malformed parameters, a request from another site, a check without the header, a hostile or malformed TomTom answer, a key quoted back, and the daily limit. None of these makes a TomTom request.
+- `npm run test:browser`: 46 checks in headless Edge, 25 of them new for the trip card, including what the card shows when TomTom fails. It caught one bug before any review: with one saved place, the "To" picker selected that place by itself, and the page then treated it as my choice, so a second place gave a trip from Home to Home. Fixed.
+- Deliberate breaks: every one of 91 breaks of a protection (the query checks, the cache's size and order, the response checks and size cap, the buffer and its setting, the time-zone math, the rounding, the header, and the card's notes, headlines and pickers) made a test fail.
+- Independent reviews, three rounds:
+  - Round 1: the security review found nothing at High or Medium. Its suggestion to require the header was taken. The test review found behaviour no test pinned down: the direction of the arrive-by route, an arrive-by answer that arrives early, rounding of times that aren't whole minutes, and a few smaller gaps.
+  - Round 2: the security review again found nothing at High or Medium. The test review found more untested behaviour: the cache keeping its newest routes, a buffer of 0, the buffer setting through `npm start`, the first and last minutes of the day, rounding that must never round up, the size cap on route answers, and the card when a source fails. It also found the buffer issue above.
+  - Round 3, of the tests only, since the code had changed only in the leave-by math: the picker after a picked place is deleted, a place name shown as text in the headline, and that `.env.example` lists every setting.
+  - Each finding now has a test, proven by breaking the code on purpose.
+
+**Dropped:** nothing from the plan. Frost time on the windshield is built into the leave-by math but stays at 0 until the wear-or-bring rules exist.
+
+**Result:** the trip check is done, pending my own check with real places. **Next:** weather at both ends.

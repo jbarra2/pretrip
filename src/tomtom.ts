@@ -48,6 +48,52 @@ export interface Geocoded {
   matchedAddress: string;
 }
 
+export interface LatLon {
+  lat: number;
+  lon: number;
+}
+
+// TomTom's times carry their own offset: 2026-12-09T07:28:15-08:00.
+const RFC3339 = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})$/;
+const DateTime = z
+  .string()
+  .regex(RFC3339)
+  .transform((s) => new Date(s))
+  .refine((d) => !Number.isNaN(d.getTime()));
+const WEEK_SECONDS = 7 * 24 * 3600;
+const Seconds = z.number().int().min(0).max(WEEK_SECONDS);
+
+const RouteResponse = z.object({
+  routes: z
+    .array(
+      z.object({
+        summary: z.object({
+          lengthInMeters: z.number().min(0).max(10_000_000),
+          travelTimeInSeconds: Seconds,
+          departureTime: DateTime,
+          arrivalTime: DateTime,
+          noTrafficTravelTimeInSeconds: Seconds.optional(),
+        }),
+      }),
+    )
+    .min(1),
+});
+
+export interface Route {
+  lengthMeters: number;
+  travelSeconds: number;
+  // Travel time minus the time with no traffic, when TomTom gives both.
+  trafficSeconds: number | undefined;
+  departure: Date;
+  arrival: Date;
+}
+
+// TomTom's arrival for an arrive-by route came back within a few seconds of
+// the time asked in the API check. Further off than this, it wasn't honoured.
+export const ARRIVE_AT_SLACK_MS = 5 * 60_000;
+
+const coord = (p: LatLon) => `${p.lat.toFixed(6)},${p.lon.toFixed(6)}`;
+
 export function tomtom(deps: TomTomDeps) {
   // Text from TomTom is shown on the page and saved, so the key is removed
   // from it first, in case a response ever quotes the request.
@@ -87,6 +133,33 @@ export function tomtom(deps: TomTomDeps) {
       const matchedAddress = text(top.address.freeformAddress);
       if (!matchedAddress) throw new TomTomError('failed', UpstreamError.describe('invalid'));
       return { lat: top.position.lat, lon: top.position.lon, matchedAddress };
+    },
+
+    // A car route with traffic. With arriveAt, TomTom works out when to leave
+    // to arrive then (arriveAt.text is that time in the destination's zone);
+    // without it, the route leaves now and includes the no-traffic time.
+    async route(from: LatLon, to: LatLon, arriveAt?: { instant: Date; text: string }): Promise<Route> {
+      const url = new URL(`/routing/1/calculateRoute/${coord(from)}:${coord(to)}/json`, TOMTOM_ORIGIN);
+      url.searchParams.set('traffic', 'true');
+      url.searchParams.set('travelMode', 'car');
+      url.searchParams.set('routeType', 'fastest');
+      url.searchParams.set('routeRepresentation', 'summaryOnly');
+      if (arriveAt) url.searchParams.set('arriveAt', arriveAt.text);
+      else url.searchParams.set('computeTravelTimeFor', 'all');
+      const parsed = RouteResponse.safeParse(await call(url, 1024 * 1024));
+      if (!parsed.success) throw new TomTomError('failed', UpstreamError.describe('invalid'));
+      const s = (parsed.data.routes[0] as (typeof parsed.data.routes)[number]).summary;
+      const invalid = () => new TomTomError('failed', UpstreamError.describe('invalid'));
+      if (s.arrivalTime.getTime() < s.departureTime.getTime()) throw invalid();
+      if (arriveAt && Math.abs(s.arrivalTime.getTime() - arriveAt.instant.getTime()) > ARRIVE_AT_SLACK_MS) throw invalid();
+      const noTraffic = s.noTrafficTravelTimeInSeconds;
+      return {
+        lengthMeters: s.lengthInMeters,
+        travelSeconds: s.travelTimeInSeconds,
+        trafficSeconds: noTraffic === undefined ? undefined : Math.max(0, s.travelTimeInSeconds - noTraffic),
+        departure: s.departureTime,
+        arrival: s.arrivalTime,
+      };
     },
   };
 }

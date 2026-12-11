@@ -15,6 +15,7 @@ import { appDeps, createApp, listen, portOf } from '../../src/app.ts';
 import { openDb } from '../../src/db.ts';
 import { consoleLog } from '../../src/log.ts';
 import type { FetchLike } from '../../src/upstream.ts';
+import { fakeRoutes, NOW } from '../helpers.ts';
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -37,15 +38,30 @@ function findBrowser(): string {
   return found;
 }
 
-// A made-up geocoder. "Nowhere" matches nothing; "Markup" answers with an HTML
-// tag and a script, which the page must show as plain text.
-const fakeTomTom: FetchLike = async (url) => {
+// A made-up geocoder. Each address gets its own point, so a trip and the trip
+// back are separate routes. "Nowhere" matches nothing; "Markup" answers with
+// an HTML tag and a script, which the page must show as plain text.
+// Routes come from the tests' made-up TomTom: 95 minutes for an arrive-by
+// route, 72 (12 of them traffic) leaving now. failRoutes makes TomTom fail
+// the routes leaving now, or every route.
+const routes = fakeRoutes();
+let failRoutes: 'none' | 'leave-now' | 'all' = 'none';
+let geocoded = 0;
+const fakeTomTom: FetchLike = async (url, init) => {
+  if (url.pathname.startsWith('/routing/')) {
+    if (failRoutes === 'all' || (failRoutes === 'leave-now' && !url.searchParams.has('arriveAt'))) {
+      return new Response('{}', { status: 500, headers: { 'content-type': 'application/json' } });
+    }
+    return routes(url, init);
+  }
   const m = /^\/search\/2\/geocode\/(.*)\.json$/.exec(url.pathname);
   const address = decodeURIComponent(m?.[1] ?? '');
   await sleep(200);
   let freeform = `${address}, WA 98000 (test)`;
   if (address.includes('Markup')) freeform = '<img src=x id=pwn onerror="window.__pwned=1">Markup St';
-  const body = address.includes('Nowhere') ? { results: [] } : { results: [{ position: { lat: 47.04, lon: -122.9 }, address: { freeformAddress: freeform } }] };
+  geocoded += 1;
+  const position = { lat: 47 + geocoded / 100, lon: -122.9 };
+  const body = address.includes('Nowhere') ? { results: [] } : { results: [{ position, address: { freeformAddress: freeform } }] };
   return new Response(JSON.stringify(body), { status: 200, headers: { 'content-type': 'application/json' } });
 };
 
@@ -57,7 +73,7 @@ function check(ok: unknown, what: string) {
 
 const work = mkdtempSync(path.join(tmpdir(), 'pretrip-browser-'));
 const db = openDb(path.join(work, 'data', 'pretrip.db'));
-const server = await listen(createApp(appDeps({ config: { tomtomKey: 'BROWSER-TEST-KEY', nwsUserAgent: undefined }, db, log: () => {}, fetch: fakeTomTom })), 0);
+const server = await listen(createApp(appDeps({ config: { tomtomKey: 'BROWSER-TEST-KEY', nwsUserAgent: undefined }, db, log: () => {}, fetch: fakeTomTom, now: () => NOW })), 0);
 const pageUrl = `http://127.0.0.1:${portOf(server)}/`;
 const profile = path.join(work, 'profile');
 const browser = spawn(findBrowser(), ['--headless=new', '--remote-debugging-port=0', `--user-data-dir=${profile}`, '--no-first-run', '--disable-extensions', 'about:blank'], { stdio: 'ignore' });
@@ -128,6 +144,7 @@ try {
 
   check(await evaluate("document.getElementById('places-empty').hidden === false"), 'an empty list says so');
   check(await evaluate("document.getElementById('notes').textContent.includes('Weather not set up')"), 'a missing setting is named in a note');
+  check(await evaluate("document.getElementById('trip-form').hidden && !document.getElementById('trip-need-places').hidden"), 'with no places, the trip check asks for two');
 
   await add('Home', '100 Example St, Exampleville');
   check(await waitFor(`${status} === 'Looking up the address...'`, 1000), 'shows progress while TomTom is asked');
@@ -147,12 +164,66 @@ try {
   await add('Work', '200 Example Ave');
   check(await waitFor(`${names} === 'Home,Work'`), 'places are listed by name');
 
+  // The trip check. The server's clock is fixed at 11:00 AM in Los Angeles.
+  const headline = "document.getElementById('trip-headline').textContent";
+  const tripStatus = "document.getElementById('trip-status').textContent";
+  const tripNotes = "[...document.querySelectorAll('#trip-notes p')].map(e => e.textContent).join(' | ')";
+  const pick = (id: string, name: string) =>
+    `document.getElementById('${id}').value = [...document.getElementById('${id}').options].find(o => o.textContent === ${JSON.stringify(name)}).value;`;
+  const checkTrip = (arriveBy: string, from?: string, to?: string) =>
+    evaluate(`(() => {
+      ${from ? pick('trip-from', from) : ''}
+      ${to ? pick('trip-to', to) : ''}
+      document.getElementById('trip-headline').textContent = '';
+      document.getElementById('trip-arrive').value = ${JSON.stringify(arriveBy)};
+      document.getElementById('trip-button').click(); return true; })()`);
+  check(
+    await evaluate("!document.getElementById('trip-form').hidden && document.getElementById('trip-from').selectedOptions[0].textContent === 'Home' && document.getElementById('trip-to').selectedOptions[0].textContent === 'Work'"),
+    'with two places, the trip check starts from the first to the second',
+  );
+  await checkTrip('');
+  check(await waitFor(`${headline} === '1 hr 12 min to Work. Leave now to arrive about 12:12 PM.'`), 'with no arrive-by time, it shows the trip if you leave now');
+  check(await evaluate("document.getElementById('trip-details').textContent.includes('Traffic is adding 12 min.')"), 'it says what traffic adds');
+  await checkTrip('17:30');
+  check(await waitFor(`${headline} === 'Leave by 3:45 PM'`), 'with an arrive-by time, it shows when to leave');
+  check(await evaluate("document.getElementById('trip-details').textContent.includes('Includes your 10 min buffer.')"), 'it names the buffer');
+  await checkTrip('12:00');
+  check(await waitFor(`${headline} === "Leave now. You'll arrive about 12 min late, at 12:12 PM."`), 'past the leave-by time, it says leave now and how late');
+  await checkTrip('12:30');
+  check(await waitFor(`${headline} === "Leave now. You'll arrive about 12:12 PM, with 18 min to spare."`), 'past the leave-by time but on time, it says how many minutes are spare');
+  await checkTrip('08:30');
+  check(await waitFor(`${headline} === 'Leave by 6:45 AM (Wed, Dec 9)'`), 'a leave-by time on another day names the day');
+  check(await evaluate(`${tripNotes} === ''`), 'with every source working, there are no notes');
+
+  // TomTom failing: the page shows what it still has, and says what is missing.
+  failRoutes = 'leave-now';
+  await checkTrip('17:30', 'Work', 'Home');
+  check(await waitFor(`${headline} === 'Leave by 3:45 PM'`), 'with no route leaving now, the leave-by time is still shown');
+  check(await evaluate(`${tripNotes} === 'Traffic unavailable right now (TomTom: HTTP 500).'`), 'the missing traffic is explained in a note');
+  await checkTrip('11:30', 'Work', 'Home');
+  check(await waitFor(`${headline} === 'Leave now. Your leave-by time has passed.'`), 'past the leave-by time with no route leaving now, it still says leave now');
+  failRoutes = 'all';
+  await checkTrip('16:00', 'Work', 'Home');
+  check(await waitFor(`${headline} === 'No route from Work to Home right now.'`), 'with no route at all, it says so');
+  check(
+    await evaluate(`${tripNotes} === 'Leave-by time unavailable right now (TomTom: HTTP 500). | Traffic unavailable right now (TomTom: HTTP 500).'`),
+    'each missing part has its own note',
+  );
+  failRoutes = 'none';
+  await checkTrip('17:30', 'Home', 'Work');
+  check(await waitFor(`${headline} === 'Leave by 3:45 PM' && ${tripNotes} === ''`), 'the next check clears the old notes');
+
+  await checkTrip('', 'Work');
+  check(await waitFor(`${tripStatus} === 'Pick two different places.' && document.getElementById('trip-result').hidden`), "a refused check shows the server's explanation");
+  await evaluate(pick('trip-from', 'Home'));
+
   await del('Work');
   check(await evaluate(`document.querySelector('[aria-label="Delete Work"]').textContent === 'Confirm delete'`), 'the first Delete click asks for confirmation');
   await sleep(300);
   check(await evaluate(`${names} === 'Home,Work'`), 'the first click deletes nothing');
   await del('Work');
   check(await waitFor(`${names} === 'Home' && ${status} === 'Deleted Work.'`), 'the second click deletes it');
+  check(await evaluate("document.getElementById('trip-form').hidden && document.getElementById('trip-result').hidden"), 'with one place left, the trip check is put away');
 
   await add('Markup test', '1 Markup St');
   check(await waitFor(`${status}.startsWith('Saved Markup test')`), 'a place whose matched address holds markup is saved');
@@ -163,6 +234,38 @@ try {
   await send('Page.reload');
   await sleep(300);
   check(await waitFor(`${names} === 'Home,Markup test'`), 'saved places are still listed after a reload');
+
+  // Places the person picked for a trip stay picked when the list changes.
+  // Left alone, the pickers would show the first and second places.
+  await evaluate(`(() => {
+    for (const [id, name] of [['trip-from', 'Markup test'], ['trip-to', 'Home']]) {
+      const select = document.getElementById(id);
+      select.value = [...select.options].find(o => o.textContent === name).value;
+      select.dispatchEvent(new Event('change'));
+    }
+    return true; })()`);
+  const picked = (from: string, to: string) =>
+    evaluate(
+      `document.getElementById('trip-from').selectedOptions[0]?.textContent === ${JSON.stringify(from)} && document.getElementById('trip-to').selectedOptions[0]?.textContent === ${JSON.stringify(to)}`,
+    );
+  await add('Zoo &amp Co', '3 Example St');
+  check(await waitFor(`${names} === 'Home,Markup test,Zoo &amp Co'`), 'a third place is listed, with its name as typed');
+  check(await picked('Markup test', 'Home'), 'the places picked for a trip stay picked when a place is added');
+
+  // A picked place that is deleted is no longer a choice: that picker goes
+  // back to the first place, and follows the list from then on.
+  await del('Markup test');
+  await sleep(300);
+  await del('Markup test');
+  check(await waitFor(`${names} === 'Home,Zoo &amp Co'`), 'the picked place is deleted');
+  check(await picked('Home', 'Home'), 'a deleted pick falls back to the first place, and the other pick stays');
+  await add('Aardvark', '4 Example St');
+  check(await waitFor(`${names} === 'Aardvark,Home,Zoo &amp Co'`), 'a place is added after the delete');
+  check(await picked('Aardvark', 'Home'), 'after its pick was deleted, the picker follows the list again');
+
+  // A place name that looks like HTML is shown as typed in the trip answer.
+  await checkTrip('', 'Home', 'Zoo &amp Co');
+  check(await waitFor(`${headline} === '1 hr 12 min to Zoo &amp Co. Leave now to arrive about 12:12 PM.'`), 'a place name in the trip headline is text, never HTML');
 
   check(writes.length >= 6 && writes.every((w) => w.method === 'DELETE' || w.type === 'application/json'), 'every save is sent as JSON');
   // The browser logs each refused request (400, 409, 422) itself: expected.

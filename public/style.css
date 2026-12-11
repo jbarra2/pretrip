@@ -146,7 +146,8 @@ label {
   margin-bottom: 0.25rem;
 }
 
-input {
+input,
+select {
   width: 100%;
   min-height: 44px;
   padding: 0.5rem 0.75rem;
@@ -195,4 +196,31 @@ button:disabled {
 .form-status {
   min-height: 1.5em;
   margin: 0.5rem 0 0;
+}
+
+.field-row {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr));
+  gap: 0 1rem;
+}
+
+.trip-result {
+  margin-top: 1rem;
+  padding-top: 1rem;
+  border-top: 1px solid var(--border);
+}
+
+.headline {
+  margin: 0 0 0.5rem;
+  font-size: 1.35rem;
+  font-weight: 700;
+}
+
+.details {
+  margin: 0 0 0.75rem;
+  padding-left: 1.25rem;
+}
+
+.details li {
+  margin-bottom: 0.25rem;
 }

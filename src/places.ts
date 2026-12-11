@@ -48,6 +48,13 @@ export interface PlaceView {
   matchedAddress: string;
 }
 
+export interface PlacePoint {
+  id: number;
+  name: string;
+  lat: number;
+  lon: number;
+}
+
 interface PlaceRow {
   id: number;
   name: string;
@@ -69,9 +76,13 @@ export function placeStore(db: Db) {
   );
   const byRowid = db.prepare<[number | bigint], PlaceRow>('SELECT id, name, address, matched_address FROM places WHERE rowid = ?');
   const remove = db.prepare<[number], { name: string }>('DELETE FROM places WHERE id = ? RETURNING name');
+  const located = db.prepare<[number], PlacePoint>('SELECT id, name, lat, lon FROM places WHERE id = ?');
 
   return {
     list: (): PlaceView[] => all.all().map(view),
+    // A place with its coordinates, for the server's own use (routes). The
+    // coordinates never go into an answer or a log line.
+    find: (id: number): PlacePoint | undefined => located.get(id),
     count: (): number => count.get()?.n ?? 0,
     nameTaken: (name: string): boolean => named.get(name) !== undefined,
     // Returns the new place, or 'full' at the cap. Throws on a duplicate name.

@@ -6,7 +6,7 @@ The log of plans and changes is [LOG.md](LOG.md). Add to it at the end of every 
 
 ## Status
 
-Being built. The outside-API check in `scripts/` passes with real keys. The server serves the page, and saved places work (add, list, delete, each geocoded once). Next on the Must list: the trip check.
+Being built. The outside-API check in `scripts/` passes with real keys. The server serves the page, saved places work (add, list, delete, each geocoded once), and so does the trip check (when to leave for an arrive-by time, and the trip if you leave now, from TomTom routes kept for 3 minutes). Next on the Must list: weather at both ends.
 
 Layout: `src/` is the server (`server.ts` starts it, `app.ts` holds the routes and request checks), `public/` is the page, and `test/` holds the HTTP-level tests and their helpers (unit tests sit next to their code in `src/`).
 
@@ -14,7 +14,7 @@ Layout: `src/` is the server (`server.ts` starts it, `app.ts` holds the routes a
 
 One-time setup: copy `.env.example` to `.env` and fill it in, then turn on the hooks with `git config core.hooksPath .githooks`.
 
-- `npm start`: serves the page at `http://127.0.0.1:4310/` (`PORT` in `.env` changes the port), reading `.env` if there is one. A missing key doesn't stop it: the page says which source isn't set up. A setting that is present but wrong stops it with a message naming the variable. Saved places go in `data/pretrip.db` (`PRETRIP_DATA_DIR` moves it).
+- `npm start`: serves the page at `http://127.0.0.1:4310/` (`PORT` in `.env` changes the port), reading `.env` if there is one. A missing key doesn't stop it: the page says which source isn't set up. A setting that is present but wrong stops it with a message naming the variable. `PRETRIP_BUFFER_MINUTES` sets the leave-by buffer (default 10). Saved places go in `data/pretrip.db` (`PRETRIP_DATA_DIR` moves it).
 
 - `npm run check:apis`: calls TomTom and NWS for a made-up sample trip, using the keys in `.env`, and prints the fields the app will use. Add `-- --save` to also record each response in `test/fixtures/recorded/`, with the key and User-Agent removed. Only the NWS recordings (`nws-*.json`) may be committed, and only after reading them. TomTom's responses are not republished: TomTom fixtures are written by hand, modelled on the recorded shapes, and the `tomtom-*.json` recordings stay local.
 - `npm run verify`: the single check before a commit. It type-checks everything, then runs every test.

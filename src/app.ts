@@ -10,11 +10,12 @@ import type { Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import path from 'node:path';
 import express, { type NextFunction, type Request, type Response } from 'express';
-import { PROJECT_ROOT, type Config } from './config.ts';
+import { DEFAULT_BUFFER_MINUTES, PROJECT_ROOT, type Config } from './config.ts';
 import type { Db } from './db.ts';
 import type { Log } from './log.ts';
 import { placeStore, placesRouter } from './places.ts';
 import { tomtom, type TomTom } from './tomtom.ts';
+import { tripRouter } from './trip.ts';
 import { realFetch, type FetchLike } from './upstream.ts';
 import { TOMTOM_DAILY_LIMIT, tomtomUsage, type Usage } from './usage.ts';
 
@@ -29,6 +30,7 @@ export interface AppDeps {
   now: () => Date;
   tomtomKeySet: boolean;
   nwsUserAgentSet: boolean;
+  bufferMinutes: number;
   publicDir?: string;
 }
 
@@ -37,7 +39,7 @@ export interface AppDeps {
 // may replace fetch (a fake TomTom), the clock, the daily limit and the
 // timeout; the real server passes none of them.
 export function appDeps(opts: {
-  config: Pick<Config, 'tomtomKey' | 'nwsUserAgent'>;
+  config: Pick<Config, 'tomtomKey' | 'nwsUserAgent'> & { bufferMinutes?: number | undefined };
   db: Db;
   log: Log;
   now?: () => Date;
@@ -56,6 +58,7 @@ export function appDeps(opts: {
     tomtom: tomtom({ key: opts.config.tomtomKey, fetch: opts.fetch ?? realFetch, usage, now, timeoutMs: opts.timeoutMs }),
     tomtomKeySet: opts.config.tomtomKey !== undefined,
     nwsUserAgentSet: opts.config.nwsUserAgent !== undefined,
+    bufferMinutes: opts.config.bufferMinutes ?? DEFAULT_BUFFER_MINUTES,
     publicDir: opts.publicDir,
   };
 }
@@ -140,7 +143,9 @@ export function createApp(deps: AppDeps): express.Express {
   api.use(jsonWritesOnly);
   api.use(express.json({ limit: BODY_LIMIT, strict: true, type: 'application/json' }));
 
-  api.use('/places', placesRouter({ store: placeStore(deps.db), tomtom: deps.tomtom, log: deps.log, now: deps.now, dailyLimit: deps.usage.limit }));
+  const store = placeStore(deps.db);
+  api.use('/places', placesRouter({ store, tomtom: deps.tomtom, log: deps.log, now: deps.now, dailyLimit: deps.usage.limit }));
+  api.use('/trip', tripRouter({ store, tomtom: deps.tomtom, log: deps.log, now: deps.now, bufferMinutes: deps.bufferMinutes, dailyLimit: deps.usage.limit }));
   api.get('/status', (_req, res) => {
     res.json({
       tomtom: { keySet: deps.tomtomKeySet, requestsToday: deps.usage.today(deps.now()), dailyLimit: deps.usage.limit },
