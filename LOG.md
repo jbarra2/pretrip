@@ -285,3 +285,51 @@ What I set out to build, what I asked the agent (Claude Code) for, what was deci
 **Dropped:** nothing from the plan.
 
 **Result:** weather alerts at both ends are done and checked live with sample places. **Next:** TomTom incidents near the route.
+
+## 2026-12-12 to 12-13: incidents along the route
+
+**Asked the agent for:** the last Should item, TomTom incidents near the route, built overnight while I slept, with the agent deciding on its own from how we had worked, keeping a log of every command it ran, and asking nothing. Before I slept I settled three things: which incidents count, how much of a long trip is checked, and up to five review rounds.
+
+**Built:** the Trip check card now has an "On the way" list under the wear-or-bring list: the crashes, closures, roadworks and jams along the route, worst first, such as "Road closed: Bridge closed, Test Way to Demo Ave." or "Traffic jam: Backed up traffic, Example Ave to Sample St, adding about 4 min." With none along the route it says so.
+
+**Decided:**
+
+- **Along the route, not near it.** The plan said "within about 500 m". A live look at a 35-mile route found 42 incidents within 500 m, mostly jams on cross streets and closures on the other side of the freeway, and about 2 that actually ran along the route. So an incident counts only when at least half its length lies within 25 m of the route's line, measured along its length. That leaves out cross streets that only touch the route, parallel streets, and the other carriageway of a divided highway where it runs more than 25 m away (my call). It also counts when at least 500 m of it lies along the route, so a long jam the route joins for its last few miles still shows (the agent's call overnight, after the test review pointed out that 3 km of a 10 km jam would have been left out; I kept it on 2026-12-13).
+- **From the route leaving now.** That route now comes with its line, so incidents cost no extra route request; an arrive-by route has no line, and the incidents shown are along the route leaving now.
+- **A long trip is checked in at most 4 boxes,** each under TomTom's area limit, and the card says how far along it was checked ("Incidents are checked along the first 430 miles of the trip only."). Checking ahead as I drive was considered and dropped: it would need to know where I am, which pretrip never does (my call).
+- **The worst first:** closures (a road closed, or a delay TomTom gives as indefinite), then the heaviest delays by TomTom's measure, then the longest delays, then the longest, at most 5 listed and the rest counted.
+- **A fixed amount of work per trip check.** Judging which incidents run along the route is capped, so even a huge or malformed answer from TomTom is judged in about half a second, and the route's line is indexed in pieces of at most 200 m (raised by the first security review). If TomTom ever gives more than that work can judge, the card says some incidents may be missing, and never says there are none (raised by the second test review).
+- **Kept for 3 minutes per box,** like routes; each box is one TomTom request, counted against the daily limit like every other.
+- **One box failing fails them all,** with a note, so a list is never partial without saying so. Incidents failing never stop the trip check.
+- **TomTom's words are shown as text,** cleaned like any outside text (the key removed), and never logged or stored. The test fixture is written by hand in TomTom's shape; TomTom's own answers are not republished.
+- **A long route's line is kept only as far as the boxes can reach** (its first 20,000 points, about 1,200 km), and the route answer leaving now may now be up to 8 MiB, enough for a cross-country line.
+
+**How it was verified:**
+
+- `npm run verify`: the type-check and 762 offline tests, 108 of them new. They cover:
+  - which incidents run along the route: on either side, at the 25 m line, at exactly half, the 500 m rule, a long line crossing the route, and routes running east or in one long stretch;
+  - the boxes: the margin, the area cap, the overlap at a point, the 4-box cut and the distance checked, to the metre;
+  - the client, on hand-written answers and every kind of bad one;
+  - the trip check's list, its order and its notes, and every way it can fail;
+  - the 3-minute keeping per box, by every edge of the box, and its cap;
+  - the fixed amount of work, on huge and on ordinary answers.
+- `npm run test:browser`: 122 checks in headless Edge, 9 of them new. They cover the "On the way" list with a closure first, TomTom's words shown as text, words that only repeat the kind left out, one street or none, five listed and the rest counted, and the list cleared and put away when a trip has no line.
+- Deliberate breaks: every one of 127 breaks of a protection, in five rounds on a copy, made a test fail. The few that first got through got a test and were broken again until one did.
+- Live checks against the real TomTom, with sample places:
+  - On 2026-12-12: roadworks on the freeway between two cities, each direction on its own side of the road; and snow and ice on a mountain pass on a long trip, with the note about how far it was checked.
+  - On 2026-12-13, with the final code: a lane closure on the freeway (its words, which only repeat its kind, left out on the page); and 23 incidents along a snowy interstate on a long trip, 5 listed and 18 counted, with the note. On a rural interstate whose two carriageways run close together, some of those went the other way; incidents are matched by where they lie, not which way they run.
+- A walk in a real browser at three widths, light and dark, with six incidents on the card, one with long street names: no sideways scrolling, and no accessibility or contrast failures.
+- Independent reviews:
+  - Round 1:
+    - Security: nothing at High or Medium. It noted that a huge answer could hold the server up, which led to the fixed amount of work above.
+    - Tests: incidents from any box but the first were never checked (High). Also gaps in the boxes' overlap, the cells beside the route, the distance checked and the size cap.
+  - Round 2:
+    - Security: nothing at High or Medium again.
+    - Tests: four Mediums. What each box is kept under and how many are kept; a bug in the incidents passed off as TomTom failing; and a list cut short by the work cap that would have said "no incidents".
+  - Round 3, of the tests only: two Mediums. A box kept under its latitudes alone; and the browser test's clean-up ending a process by a number that another program could have been given.
+  - Round 4, of the tests only: nothing at High or Medium. Its smaller gaps got tests too.
+  - Each finding now has a test, proven by breaking the code on purpose.
+
+**Dropped:** nothing from the plan.
+
+**Result:** incidents along the route are done and checked live with sample places, pending my own check with real places. **Next:** the OpenAPI spec, the last Should item, which needs a new dependency.

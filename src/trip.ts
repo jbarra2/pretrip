@@ -23,7 +23,8 @@ import type { Log } from './log.ts';
 import { hourAt, type NwsError } from './nws.ts';
 import type { PlacePoint, PlaceStore } from './places.ts';
 import { clock, DEFAULT_TIME_ZONE, dayLabel, nextAt, rfc3339, sameDay } from './time.ts';
-import { TomTomError, type Route, type TomTom } from './tomtom.ts';
+import { isClosed, pickIncidents, routeBoxes, routeIndex } from './incidents.ts';
+import { TomTomError, type Incident, type Route, type TomTom } from './tomtom.ts';
 import { resetLabel } from './usage.ts';
 import { mergeAlerts, type AlertsAtPlace } from './alerts.ts';
 import type { AlertsResult, ForecastResult, PointResult, WeatherService } from './weather.ts';
@@ -31,6 +32,27 @@ import { frostMinutes, wearOrBring } from './wear.ts';
 
 export const ROUTE_CACHE_MS = 3 * 60_000;
 export const ROUTE_CACHE_MAX = 100;
+// Incidents along a route, per box asked for, kept like routes.
+export const INCIDENTS_CACHE_MS = 3 * 60_000;
+export const INCIDENTS_CACHE_MAX = 200;
+
+// What each of TomTom's incident kinds is called on the page.
+const INCIDENT_KINDS: Record<number, string> = {
+  1: 'Crash',
+  2: 'Fog',
+  3: 'Dangerous conditions',
+  4: 'Rain',
+  5: 'Ice',
+  6: 'Traffic jam',
+  7: 'Lane closed',
+  8: 'Road closed',
+  9: 'Roadworks',
+  10: 'Wind',
+  11: 'Flooding',
+  14: 'Broken-down vehicle',
+};
+
+const METERS_PER_MILE = 1609.344;
 
 const PICK = "Pick where you start and where you're going.";
 const ARRIVE_BY = 'Give the arrive-by time as HH:MM, from 00:00 to 23:59.';
@@ -79,18 +101,40 @@ export function tripRouter(deps: {
   dailyLimit: number;
 }): Router {
   const { store, tomtom, weather, log, now, bufferMinutes, dailyLimit } = deps;
-  // Routes from TomTom, kept for 3 minutes.
+  // Routes from TomTom, kept for 3 minutes, and the incidents in each box
+  // asked for along a route, for as long.
   const cached = ttlCache<Route>(now, ROUTE_CACHE_MS, ROUTE_CACHE_MAX);
+  const incidentsKept = ttlCache<Incident[]>(now, INCIDENTS_CACHE_MS, INCIDENTS_CACHE_MAX);
   const router = Router();
 
   // `tz` is the start's zone, for when the daily count starts again; across
-  // two zones, that time names its zone like every other.
-  const note = (e: TomTomError, what: string, t: Date, tz: string, named: boolean) => {
+  // two zones, that time names its zone like every other. `what` is what is
+  // missing, and `those` what the daily limit stops.
+  const note = (e: TomTomError, what: string, t: Date, tz: string, named: boolean, those = 'routes') => {
     if (e.reason === 'no-key') return 'Routes unavailable: TOMTOM_API_KEY is not set in .env.';
     if (e.reason === 'daily-limit')
-      return `TomTom's daily limit for pretrip (${dailyLimit.toLocaleString('en-US')} ${dailyLimit === 1 ? 'request' : 'requests'}) is reached, so routes are unavailable. Try again after ${resetLabel(t, tz, named)}.`;
+      return `TomTom's daily limit for pretrip (${dailyLimit.toLocaleString('en-US')} ${dailyLimit === 1 ? 'request' : 'requests'}) is reached, so ${those} are unavailable. Try again after ${resetLabel(t, tz, named)}.`;
     return `${what} unavailable right now (TomTom: ${e.message}).`;
   };
+
+  // The incidents along a route's line: every box asked for (each kept for 3
+  // minutes), then only those along the route. One box failing fails them
+  // all, so a list is never partial without saying so.
+  type IncidentsGot = { ok: true; items: Incident[]; more: number; spent: boolean; checkedMeters: number | null } | { ok: false; error: TomTomError };
+  async function incidentsAlong(route: Route): Promise<IncidentsGot | null> {
+    if (route.line.length < 2) return null;
+    const { boxes, coveredMeters, cut } = routeBoxes(route.line);
+    try {
+      const found = await Promise.all(
+        boxes.map(async (b) => (await incidentsKept([b.minLat, b.minLon, b.maxLat, b.maxLon].map((n) => n.toFixed(5)).join(','), () => tomtom.incidents(b))).value),
+      );
+      const picked = pickIncidents(found.flat(), routeIndex(route.line));
+      return { ok: true, ...picked, checkedMeters: cut || route.lineCut ? coveredMeters : null };
+    } catch (err) {
+      if (err instanceof TomTomError) return { ok: false, error: err };
+      throw err;
+    }
+  }
 
   const weatherNote = (e: NwsError, name: string) => {
     if (e.reason === 'no-user-agent') return 'Weather unavailable: NWS_USER_AGENT is not set in .env.';
@@ -163,7 +207,18 @@ export function tripRouter(deps: {
     const leavingNow = attempt(cached(`${ends}@now`, () => tomtom.route(from, to)));
     const fromWeather = fromPoint.then((p) => weather.forecast(p));
     const toWeather = toPoint.then((p) => weather.forecast(p));
-    const [arr, cur, fromForecast, toForecast, fromAlertsResult, toAlertsResult] = await Promise.all([arriving, leavingNow, fromWeather, toWeather, fromAlerts, toAlerts]);
+    // The incidents along the route leaving now, once its line is back,
+    // alongside the weather.
+    const alongRoute = leavingNow.then((g) => (g.ok ? incidentsAlong(g.route) : null));
+    const [arr, cur, fromForecast, toForecast, fromAlertsResult, toAlertsResult, along] = await Promise.all([
+      arriving,
+      leavingNow,
+      fromWeather,
+      toWeather,
+      fromAlerts,
+      toAlerts,
+      alongRoute,
+    ]);
 
     const notes = new Set<string>();
     const fail = (g: Got | undefined, what: string, which: string) => {
@@ -174,6 +229,35 @@ export function tripRouter(deps: {
     };
     fail(arr, 'Leave-by time', 'arrive-by');
     fail(cur, 'Traffic', 'leave-now');
+
+    // Incidents along the route: null when there was no route line to check,
+    // or TomTom couldn't say (a note then says why).
+    let incidents: { items: { kind: string; description: string | null; from: string | null; to: string | null; delayMinutes: number | null; closed: boolean }[]; more: number } | null = null;
+    if (along && !along.ok) {
+      notes.add(note(along.error, 'Incidents', t, fromZone, named, 'incidents'));
+      const reason = along.error.reason === 'failed' ? `TomTom ${along.error.message}` : along.error.reason === 'daily-limit' ? "TomTom's daily limit is reached" : along.error.message;
+      log(`Trip "${from.name}" to "${to.name}": incidents failed (${reason})`);
+    } else if (along) {
+      incidents = {
+        items: along.items.map((i) => ({
+          kind: INCIDENT_KINDS[i.category] ?? 'Incident',
+          description: i.description,
+          from: i.from,
+          to: i.to,
+          delayMinutes: i.delaySeconds !== null && i.delaySeconds >= 60 ? Math.round(i.delaySeconds / 60) : null,
+          closed: isClosed(i),
+        })),
+        more: along.more,
+      };
+      if (along.checkedMeters !== null) notes.add(`Incidents are checked along the first ${Math.round(along.checkedMeters / METERS_PER_MILE)} miles of the trip only.`);
+      // More than pretrip judges in one check: some weren't judged, so never
+      // say there are none.
+      if (along.spent) {
+        notes.add('TomTom gave more incidents than pretrip can check at once, so some may be missing.');
+        log(`Trip "${from.name}" to "${to.name}": incidents only partly checked (too many to check at once)`);
+        if (incidents.items.length === 0) incidents = null;
+      }
+    }
 
     // Frost: if it's freezing where you start when you leave, clearing the
     // windshield takes extra minutes before driving off. The temperature is
@@ -318,6 +402,7 @@ export function tripRouter(deps: {
       weather: { start: start.weather, end: end.weather },
       alerts,
       wear: wearOrBring(start.weather, end.weather, frost),
+      incidents,
       sources: { arriveByRoute: arr ? status(arr) : null, leaveNowRoute: status(cur), startWeather: start.status, endWeather: end.status },
       notes: [...notes],
     });

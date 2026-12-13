@@ -232,7 +232,8 @@ button:disabled {
 
 .alerts h3,
 .weather h3,
-.wear h3 {
+.wear h3,
+.incidents h3 {
   margin: 0 0 0.5rem;
   font-size: 1rem;
 }
@@ -252,7 +253,8 @@ button:disabled {
   overflow-wrap: anywhere;
 }
 
-.wear-list li {
+.wear-list li,
+.incidents-list li {
   overflow-wrap: anywhere;
 }
 

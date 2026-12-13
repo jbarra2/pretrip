@@ -63,6 +63,8 @@ describe('the trip if you leave now', () => {
       },
       alerts: { items: [], more: 0 },
       wear: [{ kind: 'jacket', place: 'Home', temperatureF: 49 }],
+      // This made-up route comes with no line, so no incidents were asked for.
+      incidents: null,
       sources: { arriveByRoute: null, leaveNowRoute: 'ok', startWeather: 'ok', endWeather: 'ok' },
       notes: [],
     });
@@ -74,7 +76,8 @@ describe('the trip if you leave now', () => {
       traffic: 'true',
       travelMode: 'car',
       routeType: 'fastest',
-      routeRepresentation: 'summaryOnly',
+      // Leaving now, the route's line comes too, for the incidents along it.
+      routeRepresentation: 'polyline',
       computeTravelTimeFor: 'all',
       key: expect.any(String),
     });
@@ -607,21 +610,40 @@ describe('when TomTom is not there', () => {
     expect(res.body.leave).toMatchObject({ kind: 'leave-by', time: '4:15 PM' });
   });
 
-  test('a route answer of up to 1 MiB is read, and a larger one is not', async () => {
+  test('a route answer leaving now (which carries its line) of up to 8 MiB is read, and a larger one is not', async () => {
     const body = { ...routeBody({ departure: NOW, arrival: new Date(NOW.getTime() + 30 * MINUTE), travel: 1800 }), pad: '' };
     const ofSize = (bytes: number) => ({ ...body, pad: 'x'.repeat(bytes - JSON.stringify(body).length) });
     const answer = async (sized: unknown) => {
       const { h, home, work } = await harness({ fetch: async () => json(sized) });
       return (await trip(h, `from=${home}&to=${work}`)).body;
     };
-    const fits = ofSize(1024 * 1024);
-    expect(JSON.stringify(fits)).toHaveLength(1024 * 1024);
+    const fits = ofSize(8 * 1024 * 1024);
+    expect(JSON.stringify(fits)).toHaveLength(8 * 1024 * 1024);
     expect((await answer(fits)).now).toMatchObject({ travelMinutes: 30 });
-    const over = ofSize(1024 * 1024 + 1);
-    expect(JSON.stringify(over)).toHaveLength(1024 * 1024 + 1);
+    const over = ofSize(8 * 1024 * 1024 + 1);
+    expect(JSON.stringify(over)).toHaveLength(8 * 1024 * 1024 + 1);
     const refused = await answer(over);
     expect(refused.now).toBeNull();
     expect(refused.notes).toEqual(['Traffic unavailable right now (TomTom: response too large).']);
+  });
+
+  test('an arrive-by route answer (the summary only) of up to 1 MiB is read, and a larger one is not', async () => {
+    const leaving = fakeRoutes();
+    const answer = async (pad: number) => {
+      const { h, home, work } = await harness({
+        fetch: async (u, i) => {
+          if (!u.searchParams.has('arriveAt')) return leaving(u, i);
+          const arrival = new Date(u.searchParams.get('arriveAt') as string);
+          const body = { ...routeBody({ departure: new Date(arrival.getTime() - 95 * MINUTE), arrival, travel: 95 * 60 }), pad: '' };
+          return json({ ...body, pad: 'x'.repeat(pad - JSON.stringify(body).length) });
+        },
+      });
+      return (await trip(h, `from=${home}&to=${work}&arriveBy=17:30`)).body;
+    };
+    expect((await answer(1024 * 1024)).leave).toMatchObject({ kind: 'leave-by', time: '3:45 PM' });
+    const refused = await answer(1024 * 1024 + 1);
+    expect(refused.leave).toBeNull();
+    expect(refused.notes).toEqual(['Leave-by time unavailable right now (TomTom: response too large).']);
   });
 });
 

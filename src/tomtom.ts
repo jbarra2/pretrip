@@ -5,6 +5,7 @@
 import { z } from 'zod';
 import { redactor, safeText } from './redact.ts';
 import { getJson, UpstreamError, type FetchLike } from './upstream.ts';
+import type { Box } from './incidents.ts';
 import type { Usage } from './usage.ts';
 
 export const TOMTOM_ORIGIN = 'https://api.tomtom.com';
@@ -62,6 +63,14 @@ const DateTime = z
 const WEEK_SECONDS = 7 * 24 * 3600;
 const Seconds = z.number().int().min(0).max(WEEK_SECONDS);
 
+// A route leaving now comes with its line, for the incidents along it: up to
+// 8 MiB, enough for a cross-country trip. Only the first MAX_LINE_POINTS are
+// kept (about 1,200 km), more than the incident boxes ever reach.
+export const ROUTE_LINE_MAX_BYTES = 8 * 1024 * 1024;
+export const MAX_LINE_POINTS = 20_000;
+
+const RoutePoint = z.object({ latitude: Lat, longitude: Lon });
+
 const RouteResponse = z.object({
   routes: z
     .array(
@@ -73,6 +82,10 @@ const RouteResponse = z.object({
           arrivalTime: DateTime,
           noTrafficTravelTimeInSeconds: Seconds.optional(),
         }),
+        legs: z
+          .array(z.object({ points: z.array(RoutePoint).max(250_000).optional() }))
+          .max(200)
+          .optional(),
       }),
     )
     .min(1),
@@ -85,6 +98,61 @@ export interface Route {
   trafficSeconds: number | undefined;
   departure: Date;
   arrival: Date;
+  // The route's line, for a route leaving now (empty for an arrive-by
+  // route); lineCut when it was longer than MAX_LINE_POINTS.
+  line: LatLon[];
+  lineCut: boolean;
+}
+
+// Traffic incidents (TomTom's Traffic Incident Details): only the fields
+// pretrip reads are asked for, and only those are kept.
+export const INCIDENTS_MAX_BYTES = 4 * 1024 * 1024;
+const INCIDENT_FIELDS = '{incidents{type,geometry{type,coordinates},properties{id,iconCategory,magnitudeOfDelay,events{description,code},from,to,length,delay}}}';
+// TomTom gives a position as [longitude, latitude].
+const Position = z.tuple([Lon, Lat]);
+const Words = z.string().max(300);
+
+const IncidentsResponse = z.object({
+  incidents: z
+    .array(
+      z.object({
+        geometry: z.discriminatedUnion('type', [
+          z.object({ type: z.literal('Point'), coordinates: Position }),
+          z.object({ type: z.literal('LineString'), coordinates: z.array(Position).min(1).max(10_000) }),
+        ]),
+        properties: z.object({
+          id: z.string().min(1).max(300),
+          iconCategory: z.number().int().min(0).max(14),
+          magnitudeOfDelay: z.number().int().min(0).max(4),
+          events: z
+            .array(z.object({ description: Words.optional(), code: z.number().int().optional() }))
+            .max(20)
+            .optional(),
+          from: Words.nullable().optional(),
+          to: Words.nullable().optional(),
+          length: z.number().min(0).max(10_000_000).nullable().optional(),
+          delay: z.number().min(0).max(WEEK_SECONDS).nullable().optional(),
+        }),
+      }),
+    )
+    .max(5000),
+});
+
+// One incident, as pretrip keeps it. Its words are TomTom's, cleaned.
+export interface Incident {
+  id: string;
+  // TomTom's iconCategory: 1 crash, 6 jam, 7 lane closed, 8 road closed,
+  // 9 roadworks, and so on.
+  category: number;
+  // magnitudeOfDelay: 0 unknown, 1 minor, 2 moderate, 3 major, 4 undefined
+  // (closures).
+  magnitude: number;
+  description: string | null;
+  from: string | null;
+  to: string | null;
+  delaySeconds: number | null;
+  lengthMeters: number | null;
+  shape: LatLon[];
 }
 
 // TomTom's arrival for an arrive-by route came back within a few seconds of
@@ -134,23 +202,56 @@ export function tomtom(deps: TomTomDeps) {
       url.searchParams.set('traffic', 'true');
       url.searchParams.set('travelMode', 'car');
       url.searchParams.set('routeType', 'fastest');
-      url.searchParams.set('routeRepresentation', 'summaryOnly');
-      if (arriveAt) url.searchParams.set('arriveAt', arriveAt.text);
-      else url.searchParams.set('computeTravelTimeFor', 'all');
-      const parsed = RouteResponse.safeParse(await call(url, 1024 * 1024));
+      if (arriveAt) {
+        url.searchParams.set('routeRepresentation', 'summaryOnly');
+        url.searchParams.set('arriveAt', arriveAt.text);
+      } else {
+        // Leaving now, the line too, for the incidents along it.
+        url.searchParams.set('routeRepresentation', 'polyline');
+        url.searchParams.set('computeTravelTimeFor', 'all');
+      }
+      const parsed = RouteResponse.safeParse(await call(url, arriveAt ? 1024 * 1024 : ROUTE_LINE_MAX_BYTES));
       if (!parsed.success) throw new TomTomError('failed', UpstreamError.describe('invalid'));
       const s = (parsed.data.routes[0] as (typeof parsed.data.routes)[number]).summary;
       const invalid = () => new TomTomError('failed', UpstreamError.describe('invalid'));
       if (s.arrivalTime.getTime() < s.departureTime.getTime()) throw invalid();
       if (arriveAt && Math.abs(s.arrivalTime.getTime() - arriveAt.instant.getTime()) > ARRIVE_AT_SLACK_MS) throw invalid();
       const noTraffic = s.noTrafficTravelTimeInSeconds;
+      const points = ((parsed.data.routes[0] as (typeof parsed.data.routes)[number]).legs ?? []).flatMap((leg) => leg.points ?? []);
       return {
         lengthMeters: s.lengthInMeters,
         travelSeconds: s.travelTimeInSeconds,
         trafficSeconds: noTraffic === undefined ? undefined : Math.max(0, s.travelTimeInSeconds - noTraffic),
         departure: s.departureTime,
         arrival: s.arrivalTime,
+        line: points.slice(0, MAX_LINE_POINTS).map((p) => ({ lat: p.latitude, lon: p.longitude })),
+        lineCut: points.length > MAX_LINE_POINTS,
       };
+    },
+
+    // The incidents in effect now inside a box. Each call is one request from
+    // the daily count. Words come back cleaned (the key removed); an empty
+    // one is null.
+    async incidents(box: Box): Promise<Incident[]> {
+      const url = new URL('/traffic/services/5/incidentDetails', TOMTOM_ORIGIN);
+      url.searchParams.set('bbox', [box.minLon, box.minLat, box.maxLon, box.maxLat].map((n) => n.toFixed(5)).join(','));
+      url.searchParams.set('fields', INCIDENT_FIELDS);
+      url.searchParams.set('language', 'en-US');
+      url.searchParams.set('timeValidityFilter', 'present');
+      const parsed = IncidentsResponse.safeParse(await call(url, INCIDENTS_MAX_BYTES));
+      if (!parsed.success) throw new TomTomError('failed', UpstreamError.describe('invalid'));
+      const words = (s: string | null | undefined) => (s === null || s === undefined ? null : text(s) || null);
+      return parsed.data.incidents.map(({ geometry, properties: p }) => ({
+        id: p.id,
+        category: p.iconCategory,
+        magnitude: p.magnitudeOfDelay,
+        description: words(p.events?.[0]?.description),
+        from: words(p.from),
+        to: words(p.to),
+        delaySeconds: p.delay ?? null,
+        lengthMeters: p.length ?? null,
+        shape: geometry.type === 'Point' ? [{ lat: geometry.coordinates[1], lon: geometry.coordinates[0] }] : geometry.coordinates.map(([lon, lat]) => ({ lat, lon })),
+      }));
     },
   };
 }

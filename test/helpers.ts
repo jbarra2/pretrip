@@ -38,8 +38,9 @@ export function addressOf(url: URL): string {
 
 export const fakeTomTom: FetchLike = async (url) => json(geocodeBody(addressOf(url)));
 
-// A TomTom route answer in the recorded shape (summaryOnly), made-up numbers.
-export function routeBody(r: { departure: Date; arrival: Date; travel: number; noTraffic?: number; length?: number }, over: Record<string, unknown> = {}) {
+// A TomTom route answer in the recorded shape, made-up numbers: the summary
+// only, or with `line` its points too (as a route leaving now comes).
+export function routeBody(r: { departure: Date; arrival: Date; travel: number; noTraffic?: number; length?: number; line?: { lat: number; lon: number }[] }, over: Record<string, unknown> = {}) {
   const summary = {
     lengthInMeters: r.length ?? 40234,
     travelTimeInSeconds: r.travel,
@@ -50,19 +51,44 @@ export function routeBody(r: { departure: Date; arrival: Date; travel: number; n
     ...(r.noTraffic === undefined ? {} : { noTrafficTravelTimeInSeconds: r.noTraffic, historicTrafficTravelTimeInSeconds: r.travel, liveTrafficIncidentsTravelTimeInSeconds: r.travel }),
     ...over,
   };
-  return { formatVersion: '0.0.12', routes: [{ summary, legs: [{ summary }], sections: [{ startPointIndex: 0, endPointIndex: 9, sectionType: 'TRAVEL_MODE', travelMode: 'car' }] }] };
+  const points = r.line?.map((p) => ({ latitude: p.lat, longitude: p.lon }));
+  return { formatVersion: '0.0.12', routes: [{ summary, legs: [points ? { summary, points } : { summary }], sections: [{ startPointIndex: 0, endPointIndex: 9, sectionType: 'TRAVEL_MODE', travelMode: 'car' }] }] };
+}
+
+export const INCIDENTS_PATH = /^\/traffic\/services\/5\/incidentDetails$/;
+
+// A made-up TomTom incident in the recorded shape, along `shape` (lat, lon).
+export function incidentFeature(shape: { lat: number; lon: number }[], over: Record<string, unknown> = {}) {
+  const coordinates = shape.map((p) => [p.lon, p.lat]);
+  return {
+    type: 'Feature',
+    geometry: coordinates.length === 1 ? { type: 'Point', coordinates: coordinates[0] } : { type: 'LineString', coordinates },
+    properties: { id: 'made-up-1', iconCategory: 6, magnitudeOfDelay: 2, events: [{ code: 101, description: 'Backed up traffic' }], from: 'Example Ave', to: 'Sample St', length: 900, delay: 180, ...over },
+  };
 }
 
 export const ROUTE_PATH = /^\/routing\/1\/calculateRoute\/([^/]+)\/json$/;
 
-// A made-up TomTom that answers geocodes and routes. An arrive-by route
-// arrives exactly when asked and takes arriveTravel seconds; a route leaving
-// now leaves at clock() and takes nowTravel seconds, noTraffic of them
-// without traffic.
-export function fakeRoutes(opts: { clock?: () => Date; arriveTravel?: number; nowTravel?: number; noTraffic?: number } = {}): FetchLike {
+// A made-up TomTom that answers geocodes, routes and incidents. An arrive-by
+// route arrives exactly when asked and takes arriveTravel seconds; a route
+// leaving now leaves at clock() and takes nowTravel seconds, noTraffic of them
+// without traffic, and carries `line` when one is given (with none, pretrip
+// asks for no incidents; a function gives each route its own, from the route's
+// URL). Incidents are none, unless incidents() gives some.
+export function fakeRoutes(
+  opts: {
+    clock?: () => Date;
+    arriveTravel?: number;
+    nowTravel?: number;
+    noTraffic?: number;
+    line?: { lat: number; lon: number }[] | ((url: URL) => { lat: number; lon: number }[]);
+    incidents?: (url: URL) => unknown[];
+  } = {},
+): FetchLike {
   const clock = opts.clock ?? (() => NOW);
   return async (url) => {
     if (url.pathname.startsWith('/search/')) return json(geocodeBody(addressOf(url)));
+    if (INCIDENTS_PATH.test(url.pathname)) return json({ incidents: opts.incidents?.(url) ?? [] });
     if (!ROUTE_PATH.test(url.pathname)) throw new Error(`unexpected TomTom path ${url.pathname}`);
     const arriveAt = url.searchParams.get('arriveAt');
     if (arriveAt) {
@@ -72,7 +98,7 @@ export function fakeRoutes(opts: { clock?: () => Date; arriveTravel?: number; no
     }
     const departure = clock();
     const travel = opts.nowTravel ?? 72 * 60;
-    return json(routeBody({ departure, arrival: new Date(departure.getTime() + travel * 1000), travel, noTraffic: opts.noTraffic ?? 60 * 60 }));
+    return json(routeBody({ departure, arrival: new Date(departure.getTime() + travel * 1000), travel, noTraffic: opts.noTraffic ?? 60 * 60, line: typeof opts.line === 'function' ? opts.line(url) : opts.line }));
   };
 }
 
@@ -197,6 +223,8 @@ export interface StartOptions {
   route?: (...args: unknown[]) => Promise<unknown>;
   // Stands in for the NWS alerts call itself (past the health wrapper).
   nwsAlerts?: (...args: unknown[]) => Promise<unknown>;
+  // Stands in for TomTom's incidents call (past the health wrapper).
+  tomtomIncidents?: (...args: unknown[]) => Promise<unknown>;
 }
 
 export async function start(opts: StartOptions = {}): Promise<Harness> {
@@ -236,6 +264,7 @@ export async function start(opts: StartOptions = {}): Promise<Harness> {
   if (opts.geocode) deps.tomtom.geocode = opts.geocode as typeof deps.tomtom.geocode;
   if (opts.route) deps.tomtom.route = opts.route as typeof deps.tomtom.route;
   if (opts.nwsAlerts) deps.nws.alerts = opts.nwsAlerts as typeof deps.nws.alerts;
+  if (opts.tomtomIncidents) deps.tomtom.incidents = opts.tomtomIncidents as typeof deps.tomtom.incidents;
   const app = createApp(deps);
   const server = await listen(app, 0);
   const port = portOf(server);

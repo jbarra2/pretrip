@@ -1,0 +1,77 @@
+{
+  "incidents": [
+    {
+      "type": "Feature",
+      "geometry": {
+        "type": "LineString",
+        "coordinates": [
+          [-122.0, 47.018],
+          [-122.0, 47.0225],
+          [-122.0, 47.027]
+        ]
+      },
+      "properties": {
+        "id": "made-up-0001",
+        "iconCategory": 6,
+        "magnitudeOfDelay": 2,
+        "startTime": "2026-12-08T18:40:00Z",
+        "endTime": "2026-12-08T20:10:00Z",
+        "from": "Example Ave N",
+        "to": "Sample St",
+        "length": 1000.4,
+        "delay": 240,
+        "roadNumbers": [],
+        "timeValidity": "present",
+        "events": [{ "code": 101, "description": "Backed up traffic", "iconCategory": 6 }]
+      }
+    },
+    {
+      "type": "Feature",
+      "geometry": {
+        "type": "LineString",
+        "coordinates": [
+          [-121.996, 47.05],
+          [-122.004, 47.05]
+        ]
+      },
+      "properties": {
+        "id": "made-up-0002",
+        "iconCategory": 8,
+        "magnitudeOfDelay": 4,
+        "startTime": "2026-08-11T13:45:00Z",
+        "endTime": null,
+        "from": "Test Way (Old Bridge)",
+        "to": "Demo Ave (Old Bridge)",
+        "length": 610.0,
+        "delay": null,
+        "roadNumbers": [],
+        "timeValidity": "present",
+        "events": [{ "code": 24, "description": "Bridge closed", "iconCategory": 8 }]
+      }
+    },
+    {
+      "type": "Feature",
+      "geometry": {
+        "type": "Point",
+        "coordinates": [-122.0001, 47.08]
+      },
+      "properties": {
+        "id": "made-up-0003",
+        "iconCategory": 7,
+        "magnitudeOfDelay": 0,
+        "startTime": "2026-10-07T08:23:00Z",
+        "endTime": "2027-04-27T07:00:00Z",
+        "from": "Model Rd",
+        "to": "Mock Pl",
+        "length": 220.5,
+        "delay": null,
+        "roadNumbers": ["SR 0"],
+        "timeValidity": "present",
+        "events": [
+          { "code": 500, "description": "Lane closed", "iconCategory": 7 },
+          { "code": 701, "description": "Roadworks", "iconCategory": 9 }
+        ]
+      }
+    }
+  ]
+}

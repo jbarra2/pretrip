@@ -8,7 +8,7 @@
 // or touch data/. Needs no packages: Node's own fetch and WebSocket talk to
 // the browser over its DevTools protocol.
 
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -17,7 +17,7 @@ import { openDb } from '../../src/db.ts';
 import { placeStore } from '../../src/places.ts';
 import { consoleLog } from '../../src/log.ts';
 import type { FetchLike } from '../../src/upstream.ts';
-import { alertProps, fakeNws, fakeRoutes, NOW } from '../helpers.ts';
+import { alertProps, fakeNws, fakeRoutes, INCIDENTS_PATH, incidentFeature, NOW } from '../helpers.ts';
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -49,10 +49,20 @@ function findBrowser(): string {
 // The server's clock: 11:00 AM in Los Angeles until a step moves it.
 let clockMs = NOW.getTime();
 const clock = () => new Date(clockMs);
-const routes = fakeRoutes({ clock });
+// Every route leaving now comes with the same made-up line, 10 km north from
+// 47.01,-122.9; the incidents TomTom gives are incidentsNow (none until a step
+// sets some). They're kept for 3 minutes per box, so a step that changes them
+// moves the clock on first, or uses a fresh server.
+const NORTH_M = 1 / 111_195;
+const EAST_M = 1 / 75_850;
+const LINE = Array.from({ length: 201 }, (_, i) => ({ lat: 47.01 + i * 50 * NORTH_M, lon: -122.9 }));
+const alongLine = (fromM: number, toM: number) => [0, 0.5, 1].map((f) => ({ lat: 47.01 + (fromM + (toM - fromM) * f) * NORTH_M, lon: -122.9 }));
+let incidentsNow: unknown[] = [];
+const routes = fakeRoutes({ clock, line: LINE, incidents: () => incidentsNow });
 let failRoutes: 'none' | 'leave-now' | 'all' = 'none';
 let geocoded = 0;
 const fakeTomTom: FetchLike = async (url, init) => {
+  if (INCIDENTS_PATH.test(url.pathname)) return routes(url, init);
   if (url.pathname.startsWith('/routing/')) {
     if (failRoutes === 'all' || (failRoutes === 'leave-now' && !url.searchParams.has('arriveAt'))) {
       return new Response('{}', { status: 500, headers: { 'content-type': 'application/json' } });
@@ -140,6 +150,32 @@ const limitedDeps = appDeps({ config: { tomtomKey: 'BROWSER-TEST-KEY', nwsUserAg
 const limited = await listen(createApp(limitedDeps), 0);
 const profile = path.join(work, 'profile');
 const browser = spawn(findBrowser(), ['--headless=new', '--remote-debugging-port=0', `--user-data-dir=${profile}`, '--no-first-run', '--disable-extensions', 'about:blank'], { stdio: 'ignore' });
+
+// Ends any process still using this run's temp profile (a browser that handed
+// over to another process): only this run's browser was given that path.
+function stopProfileProcesses(dir: string): void {
+  const quoted = dir.replaceAll("'", "''");
+  const script = `Get-CimInstance Win32_Process | Where-Object { $_.ProcessId -ne $PID -and $_.CommandLine -and $_.CommandLine.Contains('${quoted}') } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }`;
+  spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], { stdio: 'ignore', timeout: 15_000 });
+}
+
+// Closes the browser over its DevTools protocol, every process of it, waiting
+// up to 3 seconds for it to go.
+async function closeBrowser(): Promise<void> {
+  try {
+    const [port, browserPath] = readFileSync(path.join(profile, 'DevToolsActivePort'), 'utf8').split('\n').map((s) => s.trim());
+    const ws = new WebSocket(`ws://127.0.0.1:${port}${browserPath}`);
+    await new Promise((resolve, reject) => {
+      ws.addEventListener('open', resolve, { once: true });
+      ws.addEventListener('error', reject, { once: true });
+    });
+    const closed = new Promise((r) => ws.addEventListener('close', r, { once: true }));
+    ws.send(JSON.stringify({ id: 1, method: 'Browser.close' }));
+    await Promise.race([closed, sleep(3000)]);
+  } catch {
+    // It never started, or is already gone.
+  }
+}
 
 try {
   // The browser writes the debugging port it picked into its profile.
@@ -288,6 +324,11 @@ try {
   await checkTrip('');
   check(await waitFor(`${headline} === '1 hr 12 min to Work. Leave now to arrive about 12:12 PM.'`), 'with no arrive-by time, it shows the trip if you leave now');
   check(await evaluate("document.getElementById('trip-details').textContent.includes('Traffic is adding 12 min.')"), 'it says what traffic adds');
+  const incidentsList = "[...document.querySelectorAll('#trip-incidents-list li')].map((li) => li.textContent).join(' | ')";
+  check(
+    await evaluate(`!document.getElementById('trip-incidents').hidden && document.getElementById('incidents-heading').textContent === 'On the way' && ${incidentsList} === 'No incidents along the route right now.'`),
+    'with none along the route, the On the way list says so',
+  );
   // Every address looked up so far and one route: the count follows the server's.
   const counted = mainDeps.usage.today(clock());
   check(
@@ -339,6 +380,10 @@ try {
   await checkTrip('17:30', 'Work', 'Home');
   check(await waitFor(`${headline} === 'Leave by 3:45 PM'`), 'with no route leaving now, the leave-by time is still shown');
   check(await evaluate(`${tripNotes} === 'Traffic unavailable right now (TomTom: HTTP 500).'`), 'the missing traffic is explained in a note');
+  check(
+    await evaluate("document.getElementById('trip-incidents').hidden && document.getElementById('trip-incidents-list').childElementCount === 0"),
+    'with no route leaving now, there is no line to check, and the On the way list is cleared and put away',
+  );
   await checkTrip('11:30', 'Work', 'Home');
   check(await waitFor(`${headline} === 'Leave now. Your leave-by time has passed.'`), 'past the leave-by time with no route leaving now, it still says leave now');
   failRoutes = 'all';
@@ -436,6 +481,13 @@ try {
   // A forecast with no rain chance says nothing about rain.
   weatherMode = 'no-rain';
   clockMs += 45 * 60_000;
+  // Incidents too, on this fresh clock: the closure first, TomTom's words as
+  // text, and one off the route left out.
+  incidentsNow = [
+    incidentFeature(alongLine(3000, 4000), { id: 'jam', events: [{ code: 101, description: 'Backed up traffic <b>x</b>' }], from: 'Example Ave', to: 'Sample St', delay: 240 }),
+    incidentFeature([{ lat: 47.01 + 5000 * NORTH_M, lon: -122.9 + 150 * EAST_M }, { lat: 47.01 + 6000 * NORTH_M, lon: -122.9 + 150 * EAST_M }], { id: 'off', iconCategory: 8, magnitudeOfDelay: 4 }),
+    incidentFeature(alongLine(2000, 2500), { id: 'bridge', iconCategory: 8, magnitudeOfDelay: 4, events: [{ code: 24, description: 'Bridge closed' }], from: 'Test Way', to: 'Demo Ave', delay: null }),
+  ];
   // Alerts too, on this fresh clock: shown first, as text, naming both places.
   // Given the milder one first, so the list has to sort them.
   alertsNow = [alertProps({ id: 'flood', event: 'Flood Watch <b>x</b>', severity: 'Moderate', onset: '2026-12-08T22:00:00-08:00', ends: '2026-12-09T04:00:00-08:00' }), alertProps(), alertProps({ id: 'fog', event: 'Dense Fog Advisory', severity: 'Minor', onset: null, ends: null, expires: null })];
@@ -451,6 +503,13 @@ try {
     'the alerts come before the weather, under their heading, and an alert name holding markup stays text',
   );
   alertsNow = [];
+  check(
+    await evaluate(
+      `${incidentsList} === 'Road closed: Bridge closed, Test Way to Demo Ave. | Traffic jam: Backed up traffic <b>x</b>, Example Ave to Sample St, adding about 4 min.' && document.querySelector('#trip-incidents-list b') === null`,
+    ),
+    'incidents along the route: the closure first, then the jam with its delay, the one off the route left out, and markup shown as text',
+  );
+  incidentsNow = [];
 
   // Freezing where you start: 10 minutes to clear the windshield, in every
   // time that includes them. The clock is now 2:45 PM.
@@ -527,6 +586,19 @@ try {
   weatherMode = 'freezing';
   // Seven alerts on this server: six are listed, and the last line counts the rest.
   alertsNow = ['Blizzard Warning', 'Winter Storm Warning', 'Wind Advisory', 'Flood Watch', 'Frost Advisory', 'Dense Fog Advisory', 'Special Weather Statement'].map((event, i) => alertProps({ id: `a${i}`, event }));
+  // Six incidents along the route too (this server's incidents are fresh): five listed, one counted.
+  // The first one's words only repeat its kind, so they're left out; the
+  // second has only the street it starts on, the third only the one it ends on,
+  // the fourth has no words and no streets.
+  incidentsNow = [0, 1, 2, 3, 4, 5].map((i) =>
+    incidentFeature(alongLine(i * 1000, i * 1000 + 500), {
+      id: `n${i}`,
+      ...(i === 0 ? { events: [{ code: 101, description: 'TRAFFIC JAM' }] } : {}),
+      ...(i === 1 ? { to: null } : {}),
+      ...(i === 2 ? { from: null } : {}),
+      ...(i === 3 ? { events: [], from: null, to: null } : {}),
+    }),
+  );
   await send('Page.navigate', { url: `http://127.0.0.1:${portOf(buffered)}/` });
   await waitFor("document.readyState === 'complete' && document.querySelectorAll('#trip-from option').length > 1");
   await checkTrip('', 'North', 'South');
@@ -534,6 +606,26 @@ try {
   check(
     await evaluate("document.querySelectorAll('#trip-alerts-list li').length === 7 && document.querySelector('#trip-alerts-list li:last-child').textContent === 'And 1 more alert.'"),
     'more than six alerts: six are listed and the rest are counted',
+  );
+  check(
+    await evaluate("document.querySelectorAll('#trip-incidents-list li').length === 6 && document.querySelector('#trip-incidents-list li:last-child').textContent === 'And 1 more incident.'"),
+    'more than five incidents: five are listed and the rest counted',
+  );
+  check(
+    await evaluate("document.querySelector('#trip-incidents-list li').textContent === 'Traffic jam, Example Ave to Sample St, adding about 3 min.'"),
+    "an incident whose words only repeat its kind is named once",
+  );
+  check(
+    await evaluate("document.querySelectorAll('#trip-incidents-list li')[1].textContent === 'Traffic jam: Backed up traffic, Example Ave, adding about 3 min.'"),
+    'an incident with only one street names that street',
+  );
+  check(
+    await evaluate("document.querySelectorAll('#trip-incidents-list li')[2].textContent === 'Traffic jam: Backed up traffic, Sample St, adding about 3 min.'"),
+    'so does one with only the street it ends on',
+  );
+  check(
+    await evaluate("document.querySelectorAll('#trip-incidents-list li')[3].textContent === 'Traffic jam, adding about 3 min.'"),
+    'one with no words and no streets is named by its kind alone',
   );
   alertsNow = [];
   await checkTrip('22:30', 'North', 'South');
@@ -550,6 +642,8 @@ try {
   // the trip still shows, the list from before is cleared and put away, and
   // the notes say which alerts are missing.
   alertsDown = true;
+  // Seven incidents now (the 3 minutes they're kept have passed): two counted, in the plural.
+  incidentsNow = [0, 1, 2, 3, 4, 5, 6].map((i) => incidentFeature(alongLine(i * 1000, i * 1000 + 500), { id: `m${i}` }));
   clockMs += 6 * 60_000;
   await checkTrip('', 'North', 'South');
   check(await waitFor(`${headline}.startsWith('1 hr 12 min to South')`), 'with alerts down at both ends, the trip is still shown');
@@ -559,6 +653,8 @@ try {
     'a note says which alerts are missing',
   );
   alertsDown = false;
+  check(await evaluate("document.querySelector('#trip-incidents-list li:last-child')?.textContent === 'And 2 more incidents.'"), 'more than one incident left over is counted in the plural');
+  incidentsNow = [];
   // Eight alerts, 6 minutes on again: six listed, the rest counted in the plural.
   alertsNow = ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H'].map((x, i) => alertProps({ id: `b${i}`, event: `Test Alert ${x}` }));
   clockMs += 6 * 60_000;
@@ -607,7 +703,17 @@ try {
   check(unexpected.length === 0, `no other console errors or exceptions${unexpected.length ? `: ${unexpected.join(' | ')}` : ''}`);
   ws.close();
 } finally {
-  browser.kill();
+  // The browser started can hand over to another process (on Windows, while
+  // an update waits), which kill() doesn't reach and which holds the temp
+  // profile: so ask the browser itself to close first, then end what's left.
+  await closeBrowser();
+  // The process started here, only while it still runs: once it has exited,
+  // its ID can be given to another program.
+  if (browser.exitCode === null && browser.signalCode === null) {
+    if (process.platform === 'win32' && browser.pid !== undefined) spawnSync('taskkill', ['/PID', String(browser.pid), '/T', '/F'], { stdio: 'ignore' });
+    else browser.kill();
+  }
+  if (process.platform === 'win32') stopProfileProcesses(profile);
   for (const s of [server, bare, buffered, limited]) {
     s.closeAllConnections();
     await new Promise((r) => s.close(r));

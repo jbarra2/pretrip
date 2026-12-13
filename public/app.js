@@ -247,6 +247,39 @@ function renderWear(wear) {
 }
 
 /**
+ * One incident along the route, in words: its kind, TomTom's own words for it
+ * (shown as text), the streets, and the delay. "Road closed: Bridge closed,
+ * Test Way to Demo Ave." or "Traffic jam: Backed up traffic, A St to B St,
+ * adding about 4 min."
+ * @param {any} incident
+ * @returns {string}
+ */
+function incidentText(incident) {
+  let text = String(incident.kind);
+  if (incident.description && String(incident.description).toLowerCase() !== text.toLowerCase()) text += `: ${incident.description}`;
+  const streets = incident.from && incident.to ? `${incident.from} to ${incident.to}` : (incident.from ?? incident.to ?? '');
+  if (streets) text += `, ${streets}`;
+  if (typeof incident.delayMinutes === 'number') text += `, adding about ${duration(incident.delayMinutes)}`;
+  return `${text}.`;
+}
+
+/**
+ * Shows the incidents along the route, worst first, or says there are none;
+ * hides the list when none could be checked (a note then says why).
+ * @param {any} incidents
+ */
+function renderIncidents(incidents) {
+  const list = el('trip-incidents-list');
+  list.replaceChildren();
+  const items = Array.isArray(incidents?.items) ? incidents.items : [];
+  for (const incident of items) list.append(make('li', undefined, incidentText(incident)));
+  const more = typeof incidents?.more === 'number' ? incidents.more : 0;
+  if (items.length > 0 && more > 0) list.append(make('li', undefined, `And ${more} more ${more === 1 ? 'incident' : 'incidents'}.`));
+  if (Array.isArray(incidents?.items) && items.length === 0) list.append(make('li', undefined, 'No incidents along the route right now.'));
+  el('trip-incidents').hidden = list.childElementCount === 0;
+}
+
+/**
  * Shows a trip answer. Every piece of text is set with textContent.
  * @param {any} trip
  */
@@ -295,6 +328,7 @@ function renderTrip(trip) {
   renderAlerts(trip.alerts);
   renderWeather(trip.weather);
   renderWear(trip.wear);
+  renderIncidents(trip.incidents);
   for (const text of trip.notes) notes.append(make('p', 'note', text));
   el('trip-result').hidden = false;
 }
