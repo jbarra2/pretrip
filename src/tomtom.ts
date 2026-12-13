@@ -3,8 +3,7 @@
 // show and to log; nothing in them comes from the URL or the response text.
 
 import { z } from 'zod';
-import { clean } from './log.ts';
-import { redactor } from './redact.ts';
+import { redactor, safeText } from './redact.ts';
 import { getJson, UpstreamError, type FetchLike } from './upstream.ts';
 import type { Usage } from './usage.ts';
 
@@ -96,17 +95,9 @@ const coord = (p: LatLon) => `${p.lat.toFixed(6)},${p.lon.toFixed(6)}`;
 
 export function tomtom(deps: TomTomDeps) {
   // Text from TomTom is shown on the page and saved, so the key is removed
-  // from it first, in case a response ever quotes the request.
-  const redact = redactor([deps.key]);
-  // Every piece of text taken from a TomTom response goes through this.
-  // If the text holds the key once every control and invisible character is
-  // taken out (a key split by a tab or a zero-width space), that joined-up
-  // text is what gets redacted and kept.
-  const text = (s: string) => {
-    const joined = s.replace(/[\p{Cc}\p{Cf}]/gu, '');
-    const source = redact(joined) !== joined ? joined : s.replace(/\p{Cf}/gu, '');
-    return clean(redact(source)).replace(/\s+/g, ' ').trim();
-  };
+  // from it first, in case a response ever quotes the request. Every piece of
+  // text taken from a TomTom response goes through this.
+  const text = safeText(redactor([deps.key]));
 
   async function call(url: URL, maxBytes: number): Promise<unknown> {
     if (!deps.key) throw new TomTomError('no-key');

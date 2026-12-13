@@ -1,5 +1,5 @@
 // Shared test helpers: the real app on a real 127.0.0.1 port, with a real
-// in-memory database and a fake TomTom. Places are made up.
+// in-memory database, a fake TomTom and a fake NWS. Places are made up.
 
 import type { Server } from 'node:http';
 import { request } from 'node:http';
@@ -76,6 +76,61 @@ export function fakeRoutes(opts: { clock?: () => Date; arriveTravel?: number; no
   };
 }
 
+// A made-up NWS forecast hour in the recorded shape.
+export function nwsPeriod(start: Date, over: Record<string, unknown> = {}) {
+  return {
+    number: 1,
+    name: '',
+    startTime: rfc3339(start, DEFAULT_TIME_ZONE),
+    endTime: rfc3339(new Date(start.getTime() + 3600_000), DEFAULT_TIME_ZONE),
+    isDaytime: true,
+    temperature: 30 + start.getUTCHours(),
+    temperatureUnit: 'F',
+    temperatureTrend: null,
+    probabilityOfPrecipitation: { unitCode: 'wmoUnit:percent', value: 20 },
+    dewpoint: { unitCode: 'wmoUnit:degC', value: 5 },
+    relativeHumidity: { unitCode: 'wmoUnit:percent', value: 80 },
+    windSpeed: '8 mph',
+    windDirection: 'SSW',
+    icon: 'https://api.weather.gov/icons/land/day/bkn?size=small',
+    shortForecast: 'Mostly Cloudy',
+    detailedForecast: '',
+    ...over,
+  };
+}
+
+// The forecast address the fake NWS gives a point: one gridpoint per tenth
+// of a degree, so places close together share a forecast.
+export function gridpointOf(lat: number, lon: number): string {
+  return `https://api.weather.gov/gridpoints/TST/${Math.round(lat * 10)},${Math.round(Math.abs(lon) * 10)}/forecast/hourly`;
+}
+
+export const POINTS_PATH = /^\/points\/(-?[\d.]+),(-?[\d.]+)$/;
+
+// A made-up NWS. A point answers with its gridpoint and a time zone (Los
+// Angeles unless zoneOf says otherwise). A forecast is a week of hours from
+// two hours before clock(); each hour's temperature is 30 plus its UTC hour,
+// so a test can tell which hour was picked. hour() changes any hour, and is
+// given the forecast's address, so it can tell places apart.
+export function fakeNws(opts: { clock?: () => Date; zoneOf?: (lat: number, lon: number) => string; hour?: (start: Date, url: URL) => Record<string, unknown> } = {}): FetchLike {
+  const clock = opts.clock ?? (() => NOW);
+  return async (url) => {
+    const point = POINTS_PATH.exec(url.pathname);
+    if (point) {
+      const lat = Number(point[1]);
+      const lon = Number(point[2]);
+      return json({ properties: { forecastHourly: gridpointOf(lat, lon), timeZone: opts.zoneOf?.(lat, lon) ?? DEFAULT_TIME_ZONE } });
+    }
+    if (!/^\/gridpoints\/[A-Z]{3}\/\d+,\d+\/forecast\/hourly$/.test(url.pathname)) throw new Error(`unexpected NWS path ${url.pathname}`);
+    const first = Math.floor(clock().getTime() / 3600_000) * 3600_000 - 2 * 3600_000;
+    const periods = Array.from({ length: 7 * 24 }, (_, i) => {
+      const start = new Date(first + i * 3600_000);
+      return nwsPeriod(start, opts.hour?.(start, url) ?? {});
+    });
+    return json({ properties: { units: 'us', periods } });
+  };
+}
+
 // Saves a made-up place straight into the database (no geocode call).
 export function seedPlace(db: Db, name: string, lat: number, lon: number): number {
   const saved = placeStore(db).add({ name, address: `${name} Rd, Exampleville`, matchedAddress: `${name} Rd, Exampleville (test)`, lat, lon }, NOW);
@@ -87,7 +142,9 @@ export interface Harness {
   db: Db;
   usage: Usage;
   logs: string[];
+  // Requests to TomTom, and to NWS.
   calls: URL[];
+  nwsCalls: URL[];
   port: number;
   server: Server;
   req: (opts: ReqOpts) => Promise<Res>;
@@ -98,6 +155,8 @@ export interface StartOptions {
   // A fake TomTom. 'real' uses the app's own default (Node's fetch), which
   // the test setup's tripwire stops before anything leaves the machine.
   fetch?: FetchLike | 'real';
+  // A fake NWS; the default is fakeNws() on the harness clock.
+  nws?: FetchLike | 'real';
   key?: string | undefined;
   userAgent?: string | undefined;
   limit?: number;
@@ -123,6 +182,14 @@ export async function start(opts: StartOptions = {}): Promise<Harness> {
         return inner(url, init);
       }
     : undefined;
+  const nwsCalls: URL[] = [];
+  const nwsInner = opts.nws === 'real' ? undefined : (opts.nws ?? fakeNws({ clock: opts.clock }));
+  const nwsRecording: FetchLike | undefined = nwsInner
+    ? (url, init) => {
+        nwsCalls.push(new URL(url));
+        return nwsInner(url, init);
+      }
+    : undefined;
   const deps = appDeps({
     config: {
       tomtomKey: 'key' in opts ? opts.key : KEY,
@@ -133,6 +200,7 @@ export async function start(opts: StartOptions = {}): Promise<Harness> {
     log: consoleLog((line) => logs.push(line)),
     now: opts.now === 'real' ? undefined : (opts.clock ?? (() => NOW)),
     fetch: recording,
+    nwsFetch: nwsRecording,
     tomtomDailyLimit: opts.limit,
     timeoutMs: opts.timeoutMs,
     publicDir: opts.publicDir,
@@ -148,6 +216,7 @@ export async function start(opts: StartOptions = {}): Promise<Harness> {
     usage,
     logs,
     calls,
+    nwsCalls,
     port,
     server,
     req: (o) => send(port, o),

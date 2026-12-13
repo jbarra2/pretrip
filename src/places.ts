@@ -53,6 +53,12 @@ export interface PlacePoint {
   name: string;
   lat: number;
   lon: number;
+  // From the weather service, once looked up: the place's time zone, where
+  // its hourly forecast lives, and when that was looked up (all three, or
+  // none).
+  timeZone: string | null;
+  hourlyUrl: string | null;
+  pointCheckedAt: string | null;
 }
 
 interface PlaceRow {
@@ -76,12 +82,17 @@ export function placeStore(db: Db) {
   );
   const byRowid = db.prepare<[number | bigint], PlaceRow>('SELECT id, name, address, matched_address FROM places WHERE rowid = ?');
   const remove = db.prepare<[number], { name: string }>('DELETE FROM places WHERE id = ? RETURNING name');
-  const located = db.prepare<[number], PlacePoint>('SELECT id, name, lat, lon FROM places WHERE id = ?');
+  const located = db.prepare<[number], PlacePoint>(
+    'SELECT id, name, lat, lon, time_zone AS timeZone, nws_hourly_url AS hourlyUrl, nws_checked_at AS pointCheckedAt FROM places WHERE id = ?',
+  );
+  const point = db.prepare<{ id: number; lat: number; lon: number; zone: string; url: string; at: string }>(
+    'UPDATE places SET time_zone = @zone, nws_hourly_url = @url, nws_checked_at = @at WHERE id = @id AND lat = @lat AND lon = @lon',
+  );
 
   return {
     list: (): PlaceView[] => all.all().map(view),
-    // A place with its coordinates, for the server's own use (routes). The
-    // coordinates never go into an answer or a log line.
+    // A place with its coordinates, for the server's own use (routes and
+    // weather). The coordinates never go into an answer or a log line.
     find: (id: number): PlacePoint | undefined => located.get(id),
     count: (): number => count.get()?.n ?? 0,
     nameTaken: (name: string): boolean => named.get(name) !== undefined,
@@ -92,6 +103,12 @@ export function placeStore(db: Db) {
       const row = byRowid.get(result.lastInsertRowid);
       if (!row) throw new Error('saved place not found');
       return view(row);
+    },
+    // Keeps the weather service's answer for the place it was asked about. A
+    // place deleted meanwhile stays deleted, and a new place given the same
+    // ID somewhere else is left alone.
+    savePoint(place: { id: number; lat: number; lon: number }, p: { hourlyUrl: string; timeZone: string }, now: Date): void {
+      point.run({ id: place.id, lat: place.lat, lon: place.lon, zone: p.timeZone, url: p.hourlyUrl, at: now.toISOString() });
     },
     // Returns the deleted place's name, or undefined if there was none.
     remove: (id: number): string | undefined => remove.get(id)?.name,

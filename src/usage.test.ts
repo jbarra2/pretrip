@@ -76,7 +76,7 @@ describe('the database', () => {
       const file = path.join(dir, 'nested', 'pretrip.db');
       openDb(file).close();
       const db = openDb(file);
-      expect(db.pragma('user_version', { simple: true })).toBe(1);
+      expect(db.pragma('user_version', { simple: true })).toBe(2);
       db.close();
     } finally {
       await rm(dir, { recursive: true, force: true });

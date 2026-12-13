@@ -23,6 +23,15 @@ const MIGRATIONS: readonly string[] = [
      day TEXT PRIMARY KEY,
      count INTEGER NOT NULL CHECK (count >= 0)
    ) STRICT;`,
+  // Where the weather service keeps each place's hourly forecast, the place's
+  // time zone, and when they were looked up: all three or none.
+  `ALTER TABLE places ADD COLUMN time_zone TEXT
+     CHECK (time_zone IS NULL OR length(time_zone) BETWEEN 1 AND 64);
+   ALTER TABLE places ADD COLUMN nws_hourly_url TEXT
+     CHECK (nws_hourly_url IS NULL OR (length(nws_hourly_url) <= 100
+       AND nws_hourly_url GLOB 'https://api.weather.gov/gridpoints/*/forecast/hourly'));
+   ALTER TABLE places ADD COLUMN nws_checked_at TEXT
+     CHECK ((nws_checked_at IS NULL) = (time_zone IS NULL) AND (nws_checked_at IS NULL) = (nws_hourly_url IS NULL));`,
 ];
 
 export function migrate(db: Db): void {

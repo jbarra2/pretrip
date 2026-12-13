@@ -98,6 +98,16 @@ describe('labels', () => {
     expect(sameInEveryMachineZone(() => dayLabel(at, LA))).toBe('Wed, Dec 9');
   });
 
+  test('a time can name its zone, for a trip between two zones', () => {
+    const winter = new Date('2026-12-09T15:42:00Z');
+    const summer = new Date('2027-07-01T15:42:00Z');
+    expect(sameInEveryMachineZone(() => clock(winter, LA, true))).toBe('7:42 AM PST');
+    expect(sameInEveryMachineZone(() => clock(summer, LA, true))).toBe('8:42 AM PDT');
+    expect(clock(winter, 'America/Denver', true)).toBe('8:42 AM MST');
+    expect(clock(winter, 'America/New_York', true)).toBe('10:42 AM EST');
+    expect(clock(winter, 'America/Denver')).toBe('8:42 AM');
+  });
+
   test('a zone ahead of UTC gets a plus sign', () => {
     expect(rfc3339(new Date('2026-12-08T19:00:00Z'), 'Pacific/Auckland')).toBe('2026-12-09T08:00:00+13:00');
     expect(rfc3339(new Date('2026-12-08T19:00:00Z'), 'Asia/Kolkata')).toBe('2026-12-09T00:30:00+05:30');

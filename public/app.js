@@ -152,6 +152,31 @@ function moment(when) {
 }
 
 /**
+ * One end's weather: where and when, then the conditions.
+ * @param {any} wx
+ */
+function weatherItem(wx) {
+  const where = wx.when === 'now' ? `${wx.place} now` : `${wx.place}, when you ${wx.when === 'leave' ? 'leave' : 'arrive'} at ${moment(wx)}`;
+  let text = `${wx.temperatureF}\u00b0F`;
+  text += wx.summary ? `, ${wx.summary}.` : '.';
+  text += wx.rainChance === null ? ` Wind ${wx.windMph} mph.` : ` ${wx.rainChance}% chance of rain, wind ${wx.windMph} mph.`;
+  const item = make('li', 'wx');
+  item.append(make('span', 'wx-where', where), make('span', 'wx-text', text));
+  return item;
+}
+
+/**
+ * Shows the weather at both ends, or hides the list when there is none.
+ * @param {any} weather
+ */
+function renderWeather(weather) {
+  const list = el('trip-weather-list');
+  list.replaceChildren();
+  for (const wx of [weather?.start, weather?.end]) if (wx) list.append(weatherItem(wx));
+  el('trip-weather').hidden = list.childElementCount === 0;
+}
+
+/**
  * Shows a trip answer. Every piece of text is set with textContent.
  * @param {any} trip
  */
@@ -189,6 +214,7 @@ function renderTrip(trip) {
     }
     if (trip.arriveBy && leave?.kind === 'leave-by') detail(`Leaving now would arrive about ${moment(trip.now.arrival)}.`);
   }
+  renderWeather(trip.weather);
   for (const text of trip.notes) notes.append(make('p', 'note', text));
   el('trip-result').hidden = false;
 }

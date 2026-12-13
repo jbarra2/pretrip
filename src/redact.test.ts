@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest';
-import { redactor } from './redact.ts';
+import { redactor, safeText } from './redact.ts';
 
 describe('redactor', () => {
   const KEY = 'Fake+Key/abc';
@@ -46,5 +46,27 @@ describe('redactor', () => {
     const r = redactor(['a.b*c']);
     expect(r('a.b*c')).toBe('[redacted]');
     expect(r('aXbbbc')).toBe('aXbbbc');
+  });
+});
+
+describe('safeText', () => {
+  const KEY = 'Fake+Key/abc';
+  const text = safeText(redactor([KEY]));
+
+  test('removes control and direction characters, and squeezes spaces', () => {
+    expect(text('  Rain\n\tLikely\u202e  ')).toBe('Rain Likely');
+    expect(text('a\u2028b\u2029c')).toBe('a b c');
+    expect(text('Fog')).toBe('Fog');
+    expect(text('Sn\u200bow')).toBe('Snow');
+  });
+
+  test('removes a secret even when control or invisible characters split it', () => {
+    expect(text(`x ${KEY} y`)).toBe('x [redacted] y');
+    expect(text('x Fake+K\tey/abc y')).toBe('x [redacted] y');
+    expect(text('x Fake+K\u200bey/abc y')).toBe('x [redacted] y');
+  });
+
+  test('leaves markup as text: showing it safely is the page\'s job', () => {
+    expect(text('<b>Snow</b>')).toBe('<b>Snow</b>');
   });
 });

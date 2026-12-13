@@ -143,4 +143,42 @@ What I set out to build, what I asked the agent (Claude Code) for, what was deci
 
 **Dropped:** nothing from the plan. Frost time on the windshield is built into the leave-by math but stays at 0 until the wear-or-bring rules exist.
 
-**Result:** the trip check is done, pending my own check with real places. **Next:** weather at both ends.
+**Result:** the trip check is done, and checked with my real places (confirmed 2026-12-12). **Next:** weather at both ends.
+
+## 2026-12-10: weather at both ends
+
+**Asked the agent for:** "Merged and pushed, start the weather piece", the next Must item after the trip check.
+
+**Built:** the Trip check card now has a Weather list: where you start, at the time you leave, and where you're going, at the time you arrive. Each line gives the temperature, the forecast in a few words, the chance of rain and the wind, from the National Weather Service. Each saved place now also has its own time zone, which the weather service gives, so a trip between two zones shows each time in its own place's zone, with the zone named ("4:45 PM MST").
+
+**Decided:**
+
+- **The start's weather is for when you leave,** the leave-by time when there is one and now otherwise; the destination's is for when you arrive: the arrive-by time, or the later arrival if you'd be late, or the arrival if you leave now. When I'd be late and there's no route leaving now, it's the arrive-by time, the nearest time known. The plan said "now" for the start; for a trip planned hours ahead, the weather when I set off is the useful one, and for leaving now the two are the same. The forecast hour is the one that holds that moment.
+- **Each place's forecast point is looked up once and kept,** in the database with the place: where its hourly forecast lives, its time zone, and when that was looked up. It is looked up again after 7 days, and if that fails the one kept is still used. Adding these columns is the database's second migration; it changes no saved place, and a migration that fails part way changes nothing.
+- **The weather service is told where a place is to 2 decimals only,** about 1 km. Its forecasts come in 2.5 km squares, so the weather is the same, and since its requests carry my contact address, it learns only the neighbourhood, not the house. (Raised by the second security review; my call.)
+- **Forecasts are kept for 45 minutes,** at most 100 of them. Places close enough to share a forecast fetch it once, and a failed fetch isn't kept.
+- **Times are in each place's own zone.** Leaving is in the start's zone and arriving in the destination's, the arrive-by time means that time at the destination, and each time's day ("Wed, Dec 9") is its own place's day. Until a place's zone is known, its times are in Pacific time and a note says so.
+- **The weather service's answer is checked before use.** The forecast address it names is fetched only if it is a National Weather Service hourly forecast, written the standard way, and the database refuses to keep any other. The time zone must be a real US one, checked again when it is read back. Every hour needs sane dates, temperature, rain chance and wind.
+- **A lookup is kept only for the place it was made for.** If a place is deleted and another saved under the same number while the weather service is still answering, the answer is not given to the new place. (Raised by the first security review.)
+- **The contact in `NWS_USER_AGENT` goes only to the weather service.** It is removed from any forecast text, and a failure note gives only a short reason such as "HTTP 500" or "timed out", never the service's own text.
+- **The weather failing never stops the trip check.** The routes and the leave-by time still come back, the Weather list is put away, and a note says what's missing for each end, for example "Weather at Work unavailable right now (NWS: timed out)".
+- **Forecast text is shown as plain text,** like every other piece of text from an outside service.
+- **The recorded NWS answers are now committed** as test fixtures, after reading them, and a new test scans every fixture for an email address, the User-Agent or anything shaped like a key.
+- The route cache and the text cleaning for outside answers are now shared by TomTom and the weather service.
+
+**How the weather was verified:**
+
+- `npm run verify`: the type-check and 516 offline tests. The weather tests run the real app on a real port with a made-up TomTom and a made-up weather service, and cover each abuse case from a threat model written before the code: a forecast address pointing anywhere else, a fake or foreign time zone, hostile or malformed forecasts, the contact sent back in the service's text and errors, oversized and stalled answers, and the service failing or not covering a place.
+- `npm run test:browser`: 61 checks in headless Edge, 15 of them new for the weather, including forecast text holding markup, which is shown as text and never becomes part of the page.
+- Deliberate breaks: every one of 229 breaks of a protection made a test fail. That counts the trip check's 91 again, since the code they protect moved or changed.
+- A walk of the card in a real browser at three widths, light and dark, for six trips including a two-zone trip and every weather failure: no sideways scrolling, no accessibility or contrast failures, and every control reachable by keyboard.
+- Independent reviews:
+  - Round 1: the security review found nothing at High or Medium; two of its suggestions were taken (US-only zones, and a lookup kept only for its own place). The test review found two gaps, a programming error that could be hidden as "weather unavailable" and the real server's 5-second weather timeout, and seven smaller ones.
+  - Round 2: the security review again found nothing at High or Medium, and raised how exactly the weather service is told where a place is. The test review found that a day label could come from the wrong zone near midnight on a two-zone trip without any test noticing, and some smaller edge cases.
+  - Round 3, of the tests only, since the security reviews were clean and the code had changed only in the zone check and how exactly a place is sent: a place whose zone isn't known yet next to one whose zone is, each end getting its own place's forecast, the wording when a forecast stops earlier the same day, and that the saved-places list never shows where a place's forecast lives.
+  - Each finding now has a test, proven by breaking the code on purpose.
+- A live check on 2026-12-12 against the real TomTom and weather service, from a temporary database with sample places, never my saved ones: three trips, one across two time zones with an arrive-by time, all came back with every source working, no notes, the right leave-by times and each time in its own place's zone, in the API and on the page in light and dark. A repeat came from the caches. It used 7 TomTom requests.
+
+**Dropped:** nothing from the plan. Weather alerts stay in the Should list.
+
+**Result:** the weather at both ends is done and checked live with sample places, pending my own check with real places. **Next:** what to wear or bring.

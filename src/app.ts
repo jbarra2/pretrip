@@ -13,11 +13,13 @@ import express, { type NextFunction, type Request, type Response } from 'express
 import { DEFAULT_BUFFER_MINUTES, PROJECT_ROOT, type Config } from './config.ts';
 import type { Db } from './db.ts';
 import type { Log } from './log.ts';
+import { nws, type Nws } from './nws.ts';
 import { placeStore, placesRouter } from './places.ts';
 import { tomtom, type TomTom } from './tomtom.ts';
 import { tripRouter } from './trip.ts';
 import { realFetch, type FetchLike } from './upstream.ts';
 import { TOMTOM_DAILY_LIMIT, tomtomUsage, type Usage } from './usage.ts';
+import { weatherService } from './weather.ts';
 
 export const BODY_LIMIT = '4kb';
 export const PUBLIC_DIR = path.join(PROJECT_ROOT, 'public');
@@ -25,6 +27,7 @@ export const PUBLIC_DIR = path.join(PROJECT_ROOT, 'public');
 export interface AppDeps {
   db: Db;
   tomtom: TomTom;
+  nws: Nws;
   usage: Usage;
   log: Log;
   now: () => Date;
@@ -36,14 +39,15 @@ export interface AppDeps {
 
 // Builds everything the app needs from the settings. server.ts and the tests
 // both use this, so the tests run the same wiring as the real server. Tests
-// may replace fetch (a fake TomTom), the clock, the daily limit and the
-// timeout; the real server passes none of them.
+// may replace fetch (a fake TomTom), nwsFetch (a fake NWS), the clock, the
+// daily limit and the timeout; the real server passes none of them.
 export function appDeps(opts: {
   config: Pick<Config, 'tomtomKey' | 'nwsUserAgent'> & { bufferMinutes?: number | undefined };
   db: Db;
   log: Log;
   now?: () => Date;
   fetch?: FetchLike;
+  nwsFetch?: FetchLike;
   tomtomDailyLimit?: number;
   timeoutMs?: number;
   publicDir?: string;
@@ -56,6 +60,7 @@ export function appDeps(opts: {
     log: opts.log,
     now,
     tomtom: tomtom({ key: opts.config.tomtomKey, fetch: opts.fetch ?? realFetch, usage, now, timeoutMs: opts.timeoutMs }),
+    nws: nws({ userAgent: opts.config.nwsUserAgent, fetch: opts.nwsFetch ?? realFetch, timeoutMs: opts.timeoutMs }),
     tomtomKeySet: opts.config.tomtomKey !== undefined,
     nwsUserAgentSet: opts.config.nwsUserAgent !== undefined,
     bufferMinutes: opts.config.bufferMinutes ?? DEFAULT_BUFFER_MINUTES,
@@ -145,7 +150,8 @@ export function createApp(deps: AppDeps): express.Express {
 
   const store = placeStore(deps.db);
   api.use('/places', placesRouter({ store, tomtom: deps.tomtom, log: deps.log, now: deps.now, dailyLimit: deps.usage.limit }));
-  api.use('/trip', tripRouter({ store, tomtom: deps.tomtom, log: deps.log, now: deps.now, bufferMinutes: deps.bufferMinutes, dailyLimit: deps.usage.limit }));
+  const weather = weatherService({ nws: deps.nws, store, now: deps.now });
+  api.use('/trip', tripRouter({ store, tomtom: deps.tomtom, weather, log: deps.log, now: deps.now, bufferMinutes: deps.bufferMinutes, dailyLimit: deps.usage.limit }));
   api.get('/status', (_req, res) => {
     res.json({
       tomtom: { keySet: deps.tomtomKeySet, requestsToday: deps.usage.today(deps.now()), dailyLimit: deps.usage.limit },

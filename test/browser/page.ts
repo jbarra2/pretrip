@@ -1,8 +1,9 @@
 // The page in a real headless browser (Edge or Chrome, already installed):
 // npm run test:browser
 //
-// It starts the real app on a free 127.0.0.1 port, with a temp database and a
-// made-up TomTom, then clicks through the page the way a person would. The
+// It starts the real app on a free 127.0.0.1 port, with a temp database, a
+// made-up TomTom and a made-up NWS, then clicks through the page the way a
+// person would. The
 // test setup is loaded first (--import), so nothing here can reach a live API
 // or touch data/. Needs no packages: Node's own fetch and WebSocket talk to
 // the browser over its DevTools protocol.
@@ -15,7 +16,7 @@ import { appDeps, createApp, listen, portOf } from '../../src/app.ts';
 import { openDb } from '../../src/db.ts';
 import { consoleLog } from '../../src/log.ts';
 import type { FetchLike } from '../../src/upstream.ts';
-import { fakeRoutes, NOW } from '../helpers.ts';
+import { fakeNws, fakeRoutes, NOW } from '../helpers.ts';
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -44,7 +45,10 @@ function findBrowser(): string {
 // Routes come from the tests' made-up TomTom: 95 minutes for an arrive-by
 // route, 72 (12 of them traffic) leaving now. failRoutes makes TomTom fail
 // the routes leaving now, or every route.
-const routes = fakeRoutes();
+// The server's clock: 11:00 AM in Los Angeles until a step moves it.
+let clockMs = NOW.getTime();
+const clock = () => new Date(clockMs);
+const routes = fakeRoutes({ clock });
 let failRoutes: 'none' | 'leave-now' | 'all' = 'none';
 let geocoded = 0;
 const fakeTomTom: FetchLike = async (url, init) => {
@@ -65,6 +69,24 @@ const fakeTomTom: FetchLike = async (url, init) => {
   return new Response(JSON.stringify(body), { status: 200, headers: { 'content-type': 'application/json' } });
 };
 
+// The tests' made-up NWS: each hour is 30 degrees plus its UTC hour, "Mostly
+// Cloudy", 20% chance of rain, wind 8 mph. weatherMode makes every forecast
+// hold markup and a script, leave out the rain chance, or fail. Forecasts are kept for 45 minutes, so a
+// step that changes the mode moves the clock on first.
+let weatherMode: 'normal' | 'markup' | 'no-rain' | 'fail' = 'normal';
+const forecasts = fakeNws({
+  clock,
+  hour: () => {
+    if (weatherMode === 'markup') return { shortForecast: '<img src=x id=wxpwn onerror="window.__wxpwned=1">Sunny' };
+    if (weatherMode === 'no-rain') return { probabilityOfPrecipitation: { unitCode: 'wmoUnit:percent', value: null } };
+    return {};
+  },
+});
+const fakeWeather: FetchLike = async (url, init) => {
+  if (weatherMode === 'fail' && url.pathname.startsWith('/gridpoints/')) return new Response('{}', { status: 500, headers: { 'content-type': 'application/json' } });
+  return forecasts(url, init);
+};
+
 let failures = 0;
 function check(ok: unknown, what: string) {
   console.log(`${ok ? 'PASS' : 'FAIL'}  ${what}`);
@@ -73,8 +95,14 @@ function check(ok: unknown, what: string) {
 
 const work = mkdtempSync(path.join(tmpdir(), 'pretrip-browser-'));
 const db = openDb(path.join(work, 'data', 'pretrip.db'));
-const server = await listen(createApp(appDeps({ config: { tomtomKey: 'BROWSER-TEST-KEY', nwsUserAgent: undefined }, db, log: () => {}, fetch: fakeTomTom, now: () => NOW })), 0);
+const server = await listen(
+  createApp(appDeps({ config: { tomtomKey: 'BROWSER-TEST-KEY', nwsUserAgent: 'pretrip-browser-test (nobody@example.invalid)' }, db, log: () => {}, fetch: fakeTomTom, nwsFetch: fakeWeather, now: clock })),
+  0,
+);
 const pageUrl = `http://127.0.0.1:${portOf(server)}/`;
+// A second server with neither setting, for the notes that say so.
+const bareDb = openDb(':memory:');
+const bare = await listen(createApp(appDeps({ config: { tomtomKey: undefined, nwsUserAgent: undefined }, db: bareDb, log: () => {}, now: clock })), 0);
 const profile = path.join(work, 'profile');
 const browser = spawn(findBrowser(), ['--headless=new', '--remote-debugging-port=0', `--user-data-dir=${profile}`, '--no-first-run', '--disable-extensions', 'about:blank'], { stdio: 'ignore' });
 
@@ -97,6 +125,9 @@ try {
   const pending = new Map<number, (msg: any) => void>();
   const errors: string[] = [];
   const writes: { method: string; type: string | undefined }[] = [];
+  // Paths whose response has been read in full, for waiting on one.
+  const responseUrls = new Map<string, string>();
+  const loaded = new Set<string>();
   ws.addEventListener('message', (e) => {
     const msg = JSON.parse(String(e.data));
     if (msg.id && pending.has(msg.id)) {
@@ -107,7 +138,8 @@ try {
     else if (msg.method === 'Log.entryAdded' && msg.params.entry.level === 'error') errors.push(msg.params.entry.text);
     else if (msg.method === 'Network.requestWillBeSent' && msg.params.request.method !== 'GET' && msg.params.request.url.includes('/api/')) {
       writes.push({ method: msg.params.request.method, type: msg.params.request.headers['Content-Type'] });
-    }
+    } else if (msg.method === 'Network.responseReceived') responseUrls.set(msg.params.requestId, new URL(msg.params.response.url).pathname);
+    else if (msg.method === 'Network.loadingFinished' && responseUrls.has(msg.params.requestId)) loaded.add(responseUrls.get(msg.params.requestId)!);
   });
   const send = (method: string, params: object = {}) =>
     new Promise<any>((resolve) => {
@@ -138,12 +170,22 @@ try {
   const del = (name: string) => evaluate(`document.querySelector('[aria-label=${JSON.stringify(`Delete ${name}`)}]').click()`);
 
   for (const domain of ['Runtime', 'Log', 'Network', 'Page']) await send(`${domain}.enable`);
+  await send('Page.navigate', { url: `http://127.0.0.1:${portOf(bare)}/` });
+  await waitFor("document.readyState === 'complete'");
+  check(await waitFor("document.getElementById('notes').textContent.includes('Weather not set up')"), 'a missing NWS setting is named in a note');
+  check(await evaluate("document.getElementById('notes').textContent.includes('TomTom key not set')"), 'a missing TomTom key is named in a note');
+
+  loaded.clear();
   await send('Page.navigate', { url: pageUrl });
   await waitFor("document.readyState === 'complete'");
-  await sleep(300);
+  // The setup notes come from /api/status: wait until it has been read, so
+  // "no note" means the page decided there is none.
+  for (let i = 0; i < 100 && !loaded.has('/api/status'); i += 1) await sleep(50);
+  check(loaded.has('/api/status'), 'the page reads the setup status');
+  await sleep(100);
 
   check(await evaluate("document.getElementById('places-empty').hidden === false"), 'an empty list says so');
-  check(await evaluate("document.getElementById('notes').textContent.includes('Weather not set up')"), 'a missing setting is named in a note');
+  check(await evaluate("document.getElementById('notes').textContent === ''"), 'with both settings in place, no setup note shows');
   check(await evaluate("document.getElementById('trip-form').hidden && !document.getElementById('trip-need-places').hidden"), 'with no places, the trip check asks for two');
 
   await add('Home', '100 Example St, Exampleville');
@@ -168,6 +210,9 @@ try {
   const headline = "document.getElementById('trip-headline').textContent";
   const tripStatus = "document.getElementById('trip-status').textContent";
   const tripNotes = "[...document.querySelectorAll('#trip-notes p')].map(e => e.textContent).join(' | ')";
+  const weather = "[...document.querySelectorAll('#trip-weather-list li')].map(li => [...li.children].map(c => c.textContent).join(' / ')).join(' | ')";
+  const conditions = (temp: number) => `${temp}\u00b0F, Mostly Cloudy. 20% chance of rain, wind 8 mph.`;
+  const weatherIs = (...ends: [string, number][]) => waitFor(`${weather} === ${JSON.stringify(ends.map(([where, temp]) => `${where} / ${conditions(temp)}`).join(' | '))}`);
   const pick = (id: string, name: string) =>
     `document.getElementById('${id}').value = [...document.getElementById('${id}').options].find(o => o.textContent === ${JSON.stringify(name)}).value;`;
   const checkTrip = (arriveBy: string, from?: string, to?: string) =>
@@ -184,15 +229,19 @@ try {
   await checkTrip('');
   check(await waitFor(`${headline} === '1 hr 12 min to Work. Leave now to arrive about 12:12 PM.'`), 'with no arrive-by time, it shows the trip if you leave now');
   check(await evaluate("document.getElementById('trip-details').textContent.includes('Traffic is adding 12 min.')"), 'it says what traffic adds');
+  check(await weatherIs(['Home now', 49], ['Work, when you arrive at 12:12 PM', 50]), 'leaving now, it shows the weather at the start now and at the destination on arrival');
+  check(await evaluate("!document.getElementById('trip-weather').hidden && document.getElementById('weather-heading').textContent === 'Weather'"), 'the weather list has its heading');
   await checkTrip('17:30');
   check(await waitFor(`${headline} === 'Leave by 3:45 PM'`), 'with an arrive-by time, it shows when to leave');
   check(await evaluate("document.getElementById('trip-details').textContent.includes('Includes your 10 min buffer.')"), 'it names the buffer');
+  check(await weatherIs(['Home, when you leave at 3:45 PM', 53], ['Work, when you arrive at 5:30 PM', 31]), 'with an arrive-by time, the weather is for when you leave and when you arrive');
   await checkTrip('12:00');
   check(await waitFor(`${headline} === "Leave now. You'll arrive about 12 min late, at 12:12 PM."`), 'past the leave-by time, it says leave now and how late');
   await checkTrip('12:30');
   check(await waitFor(`${headline} === "Leave now. You'll arrive about 12:12 PM, with 18 min to spare."`), 'past the leave-by time but on time, it says how many minutes are spare');
   await checkTrip('08:30');
   check(await waitFor(`${headline} === 'Leave by 6:45 AM (Wed, Dec 9)'`), 'a leave-by time on another day names the day');
+  check(await weatherIs(['Home, when you leave at 6:45 AM (Wed, Dec 9)', 44], ['Work, when you arrive at 8:30 AM (Wed, Dec 9)', 46]), "the weather's times name another day too");
   check(await evaluate(`${tripNotes} === ''`), 'with every source working, there are no notes');
 
   // TomTom failing: the page shows what it still has, and says what is missing.
@@ -267,6 +316,38 @@ try {
   await checkTrip('', 'Home', 'Zoo &amp Co');
   check(await waitFor(`${headline} === '1 hr 12 min to Zoo &amp Co. Leave now to arrive about 12:12 PM.'`), 'a place name in the trip headline is text, never HTML');
 
+  // Forecast text from NWS that holds markup and a script is shown as text.
+  weatherMode = 'markup';
+  clockMs += 45 * 60_000;
+  await checkTrip('', 'Home', 'Zoo &amp Co');
+  check(await waitFor(`${headline} === '1 hr 12 min to Zoo &amp Co. Leave now to arrive about 12:57 PM.'`), 'a later check is answered');
+  check(await waitFor("[...document.querySelectorAll('.wx-text')].some(e => e.textContent.startsWith('50\u00b0F, <img src=x id=wxpwn'))"), 'forecast text holding markup is shown as plain text');
+  // (Its inline script could never run anyway: the page's CSP blocks inline
+  // handlers. The element check is what shows the text stayed text.)
+  check(await evaluate("document.getElementById('wxpwn') === null"), 'the forecast markup never becomes an element');
+
+  // NWS failing: the trip is still shown, the weather list is put away, and
+  // a note says what is missing.
+  weatherMode = 'fail';
+  clockMs += 45 * 60_000;
+  await checkTrip('', 'Home', 'Zoo &amp Co');
+  check(await waitFor(`${headline} === '1 hr 12 min to Zoo &amp Co. Leave now to arrive about 1:42 PM.'`), 'with the weather failing, the trip is still shown');
+  check(await evaluate("document.getElementById('trip-weather').hidden && document.getElementById('trip-weather-list').childElementCount === 0"), 'with no weather, the weather list is put away');
+  check(
+    await evaluate(`${tripNotes} === 'Weather at Home unavailable right now (NWS: HTTP 500). | Weather at Zoo &amp Co unavailable right now (NWS: HTTP 500).'`),
+    'the missing weather is explained in a note for each end',
+  );
+  weatherMode = 'normal';
+  clockMs += 45 * 60_000;
+  await checkTrip('', 'Home', 'Zoo &amp Co');
+  check(await waitFor(`!document.getElementById('trip-weather').hidden && ${tripNotes} === ''`), 'when the weather is back, so is the list, and the note is gone');
+
+  // A forecast with no rain chance says nothing about rain.
+  weatherMode = 'no-rain';
+  clockMs += 45 * 60_000;
+  await checkTrip('', 'Home', 'Zoo &amp Co');
+  check(await waitFor("document.querySelector('.wx-text')?.textContent === '52\u00b0F, Mostly Cloudy. Wind 8 mph.'"), 'with no rain chance, the weather gives the wind alone');
+
   check(writes.length >= 6 && writes.every((w) => w.method === 'DELETE' || w.type === 'application/json'), 'every save is sent as JSON');
   // The browser logs each refused request (400, 409, 422) itself: expected.
   const unexpected = errors.filter((e) => !/status of (400|409|422)/.test(e));
@@ -274,9 +355,12 @@ try {
   ws.close();
 } finally {
   browser.kill();
-  server.closeAllConnections();
-  await new Promise((r) => server.close(r));
+  for (const s of [server, bare]) {
+    s.closeAllConnections();
+    await new Promise((r) => s.close(r));
+  }
   db.close();
+  bareDb.close();
   await sleep(500);
   rmSync(work, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
 }

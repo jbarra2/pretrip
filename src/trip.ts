@@ -2,19 +2,27 @@
 //
 // It asks TomTom for a route leaving now (trip time, traffic, arrival) and,
 // with an arrive-by time, for a route arriving then (when to leave). Each
-// route is kept for 3 minutes. If a route can't be had, the answer still
-// comes back, with that part empty and a plain note saying why.
+// route is kept for 3 minutes. It also gives the weather at the start when
+// you leave, and at the destination when you arrive, from NWS. If a route or
+// the weather can't be had, the answer still comes back, with that part
+// empty and a plain note saying why.
+//
+// Each place's times are in its own time zone, which NWS gives. Until it is
+// known, a place uses Pacific time, and a note says so.
 //
 // Places are named in the answer and the log; their addresses and
 // coordinates never are.
 
 import { Router, type Request, type Response } from 'express';
 import { z } from 'zod';
-import { leaveBy } from './leave.ts';
+import { ttlCache } from './cache.ts';
+import { leaveBy, type LeaveBy } from './leave.ts';
 import type { Log } from './log.ts';
+import { hourAt, type NwsError } from './nws.ts';
 import type { PlacePoint, PlaceStore } from './places.ts';
 import { clock, DEFAULT_TIME_ZONE, dayLabel, nextAt, rfc3339, sameDay } from './time.ts';
 import { TomTomError, type Route, type TomTom } from './tomtom.ts';
+import type { ForecastResult, PointResult, WeatherService } from './weather.ts';
 
 export const ROUTE_CACHE_MS = 3 * 60_000;
 export const ROUTE_CACHE_MAX = 100;
@@ -38,31 +46,12 @@ export const TripQuery = z.strictObject({
 
 export type SourceStatus = 'ok' | 'cached' | 'unavailable';
 
-// Routes from TomTom, kept for a while. A route being fetched is shared by
-// every check that asks for it meanwhile. A failure is not kept.
-export function routeCache(now: () => Date, ttlMs = ROUTE_CACHE_MS, max = ROUTE_CACHE_MAX) {
-  const entries = new Map<string, { at: number; route: Promise<Route> }>();
-  return async function get(key: string, load: () => Promise<Route>): Promise<{ route: Route; cached: boolean }> {
-    const t = now().getTime();
-    const hit = entries.get(key);
-    if (hit && t >= hit.at && t - hit.at < ttlMs) return { route: await hit.route, cached: true };
-    entries.delete(key);
-    const route = load();
-    entries.set(key, { at: t, route });
-    // Oldest first: a Map keeps the order entries were added in.
-    while (entries.size > max) entries.delete(entries.keys().next().value as string);
-    route.catch(() => {
-      if (entries.get(key)?.route === route) entries.delete(key);
-    });
-    return { route: await route, cached: false };
-  };
-}
-
 type Got = { ok: true; route: Route; cached: boolean } | { ok: false; error: TomTomError };
 
-async function attempt(get: Promise<{ route: Route; cached: boolean }>): Promise<Got> {
+async function attempt(get: Promise<{ value: Route; cached: boolean }>): Promise<Got> {
   try {
-    return { ok: true, ...(await get) };
+    const { value, cached } = await get;
+    return { ok: true, route: value, cached };
   } catch (err) {
     if (err instanceof TomTomError) return { ok: false, error: err };
     throw err;
@@ -72,13 +61,21 @@ async function attempt(get: Promise<{ route: Route; cached: boolean }>): Promise
 const minutes = (seconds: number) => Math.round(seconds / 60);
 const status = (g: Got): SourceStatus => (!g.ok ? 'unavailable' : g.cached ? 'cached' : 'ok');
 
-// Every place uses the default zone for now; a place's own zone comes with
-// the weather service's point lookup.
-const zoneOf = (_p: PlacePoint) => DEFAULT_TIME_ZONE;
+// What the default zone is called in a note.
+const DEFAULT_ZONE_NAME = 'Pacific time';
 
-export function tripRouter(deps: { store: PlaceStore; tomtom: TomTom; log: Log; now: () => Date; bufferMinutes: number; dailyLimit: number }): Router {
-  const { store, tomtom, log, now, bufferMinutes, dailyLimit } = deps;
-  const cached = routeCache(now);
+export function tripRouter(deps: {
+  store: PlaceStore;
+  tomtom: TomTom;
+  weather: WeatherService;
+  log: Log;
+  now: () => Date;
+  bufferMinutes: number;
+  dailyLimit: number;
+}): Router {
+  const { store, tomtom, weather, log, now, bufferMinutes, dailyLimit } = deps;
+  // Routes from TomTom, kept for 3 minutes.
+  const cached = ttlCache<Route>(now, ROUTE_CACHE_MS, ROUTE_CACHE_MAX);
   const router = Router();
 
   const note = (e: TomTomError, what: string) => {
@@ -86,6 +83,12 @@ export function tripRouter(deps: { store: PlaceStore; tomtom: TomTom; log: Log; 
     if (e.reason === 'daily-limit')
       return `TomTom's daily limit for pretrip (${dailyLimit.toLocaleString('en-US')} ${dailyLimit === 1 ? 'request' : 'requests'}) is reached, so routes are unavailable. Try again tomorrow.`;
     return `${what} unavailable right now (TomTom: ${e.message}).`;
+  };
+
+  const weatherNote = (e: NwsError, name: string) => {
+    if (e.reason === 'no-user-agent') return 'Weather unavailable: NWS_USER_AGENT is not set in .env.';
+    if (e.reason === 'outside-coverage') return `No weather for ${name}: it's outside the area the National Weather Service covers.`;
+    return `Weather at ${name} unavailable right now (NWS: ${e.message}).`;
   };
 
   router.get('/', async (req: Request, res: Response) => {
@@ -115,9 +118,22 @@ export function tripRouter(deps: { store: PlaceStore; tomtom: TomTom; log: Log; 
     }
 
     const t = now();
-    const fromZone = zoneOf(from);
-    const toZone = zoneOf(to);
-    const at = (d: Date, tz: string) => ({ at: d.toISOString(), time: clock(d, tz), day: dayLabel(d, tz), today: sameDay(d, t, tz) });
+    // Each place's NWS point gives its forecast and its time zone. The check
+    // waits for both before asking TomTom, since the arrive-by time is in the
+    // destination's zone. A point kept in the database answers at once.
+    const fromPoint = weather.point(from);
+    const toPoint = weather.point(to);
+    const zoneOf = async (point: Promise<PointResult>) => {
+      const p = await point;
+      return p.ok ? p.point.timeZone : undefined;
+    };
+    const [fromKnown, toKnown] = await Promise.all([zoneOf(fromPoint), zoneOf(toPoint)]);
+    const fromZone = fromKnown ?? DEFAULT_TIME_ZONE;
+    const toZone = toKnown ?? DEFAULT_TIME_ZONE;
+    // Across two zones, every time names its zone.
+    const named = fromZone !== toZone;
+    const at = (d: Date, tz: string) => ({ at: d.toISOString(), time: clock(d, tz, named), day: dayLabel(d, tz), today: sameDay(d, t, tz) });
+    const moment = (d: Date, tz: string) => (sameDay(d, t, tz) ? clock(d, tz, named) : `${clock(d, tz, named)} (${dayLabel(d, tz)})`);
     const ends = `${from.lat},${from.lon}>${to.lat},${to.lon}`;
 
     let arriveAt: Date | undefined;
@@ -131,7 +147,9 @@ export function tripRouter(deps: { store: PlaceStore; tomtom: TomTom; log: Log; 
       ? attempt(cached(`${ends}@${arriveAt.toISOString()}`, () => tomtom.route(from, to, { instant: arriveAt, text: rfc3339(arriveAt, toZone) })))
       : undefined;
     const leavingNow = attempt(cached(`${ends}@now`, () => tomtom.route(from, to)));
-    const [arr, cur] = await Promise.all([arriving, leavingNow]);
+    const fromWeather = fromPoint.then((p) => weather.forecast(p));
+    const toWeather = toPoint.then((p) => weather.forecast(p));
+    const [arr, cur, fromForecast, toForecast] = await Promise.all([arriving, leavingNow, fromWeather, toWeather]);
 
     const notes = new Set<string>();
     const fail = (g: Got | undefined, what: string, which: string) => {
@@ -143,9 +161,9 @@ export function tripRouter(deps: { store: PlaceStore; tomtom: TomTom; log: Log; 
     fail(arr, 'Leave-by time', 'arrive-by');
     fail(cur, 'Traffic', 'leave-now');
 
-    let leave = null;
+    let lb: LeaveBy | undefined;
     if (arr?.ok && arriveAt) {
-      const lb = leaveBy({
+      lb = leaveBy({
         now: t,
         arriveBy: arriveAt,
         tomtomDeparture: arr.route.departure,
@@ -154,32 +172,69 @@ export function tripRouter(deps: { store: PlaceStore; tomtom: TomTom; log: Log; 
         extraMinutes: 0,
         travelNowSeconds: cur.ok ? cur.route.travelSeconds : undefined,
       });
-      leave =
-        lb.kind === 'leave-by'
-          ? { kind: lb.kind, ...at(lb.leaveBy, fromZone), minutesFromNow: lb.minutesFromNow, travelMinutes: minutes(arr.route.travelSeconds) }
-          : { kind: lb.kind, arrival: lb.arrival ? at(lb.arrival, toZone) : null, lateMinutes: lb.lateMinutes ?? null, spareMinutes: lb.spareMinutes ?? null };
     }
+    const leave =
+      lb === undefined
+        ? null
+        : lb.kind === 'leave-by'
+          ? { kind: lb.kind, ...at(lb.leaveBy, fromZone), minutesFromNow: lb.minutesFromNow, travelMinutes: minutes((arr as Got & { ok: true }).route.travelSeconds) }
+          : { kind: lb.kind, arrival: lb.arrival ? at(lb.arrival, toZone) : null, lateMinutes: lb.lateMinutes ?? null, spareMinutes: lb.spareMinutes ?? null };
 
-    const nowTrip = cur.ok
-      ? {
-          travelMinutes: minutes(cur.route.travelSeconds),
-          trafficMinutes: cur.route.trafficSeconds === undefined ? null : minutes(cur.route.trafficSeconds),
-          miles: Math.round((cur.route.lengthMeters / 1609.344) * 10) / 10,
-          // From now, not from when the route was fetched, so a cached route
-          // still gives the right arrival.
-          arrival: at(new Date(t.getTime() + cur.route.travelSeconds * 1000), toZone),
-        }
-      : null;
+    // From now, not from when the route was fetched, so a cached route still
+    // gives the right arrival.
+    const arrivalNow = cur.ok ? new Date(t.getTime() + cur.route.travelSeconds * 1000) : undefined;
+    const nowTrip =
+      cur.ok && arrivalNow
+        ? {
+            travelMinutes: minutes(cur.route.travelSeconds),
+            trafficMinutes: cur.route.trafficSeconds === undefined ? null : minutes(cur.route.trafficSeconds),
+            miles: Math.round((cur.route.lengthMeters / 1609.344) * 10) / 10,
+            arrival: at(arrivalNow, toZone),
+          }
+        : null;
+
+    // The weather where you start, when you leave; and where you're going,
+    // when you arrive: the arrival if you leave now and would be late, else
+    // the arrive-by time (also when late with no route leaving now: the
+    // nearest time known), else the arrival leaving now. With no time, now.
+    const arrival = (lb?.kind === 'leave-now' ? lb.arrival : undefined) ?? arriveAt ?? arrivalNow;
+    const conditions = (place: PlacePoint, zone: string, forecast: ForecastResult, when: Date, kind: string) => {
+      if (!forecast.ok) {
+        notes.add(weatherNote(forecast.error, place.name));
+        const reason = forecast.error.reason === 'failed' ? `NWS ${forecast.error.message}` : forecast.error.message;
+        log(`Trip "${from.name}" to "${to.name}": weather at "${place.name}" failed (${reason})`);
+        return { weather: null, status: 'unavailable' as SourceStatus };
+      }
+      const hour = hourAt(forecast.hours, when);
+      if (!hour) {
+        notes.add(`No forecast for ${place.name} at ${moment(when, zone)}.`);
+        return { weather: null, status: 'unavailable' as SourceStatus };
+      }
+      return {
+        weather: { place: place.name, when: kind, ...at(when, zone), temperatureF: hour.temperatureF, rainChance: hour.rainChance, windMph: hour.windMph, summary: hour.summary },
+        status: (forecast.cached ? 'cached' : 'ok') as SourceStatus,
+      };
+    };
+    const start = conditions(from, fromZone, fromForecast, lb?.kind === 'leave-by' ? lb.leaveBy : t, lb?.kind === 'leave-by' ? 'leave' : 'now');
+    const end = conditions(to, toZone, toForecast, arrival ?? t, arrival ? 'arrive' : 'now');
+
+    for (const [place, known] of [
+      [from, fromKnown],
+      [to, toKnown],
+    ] as const) {
+      if (known === undefined) notes.add(`${place.name}'s time zone isn't known yet, so its times are in ${DEFAULT_ZONE_NAME}.`);
+    }
 
     res.json({
       from: { id: from.id, name: from.name },
       to: { id: to.id, name: to.name },
-      timeZone: toZone,
+      timeZones: { from: fromZone, to: toZone },
       bufferMinutes,
       arriveBy: arriveAt ? at(arriveAt, toZone) : null,
       leave,
       now: nowTrip,
-      sources: { arriveByRoute: arr ? status(arr) : null, leaveNowRoute: status(cur) },
+      weather: { start: start.weather, end: end.weather },
+      sources: { arriveByRoute: arr ? status(arr) : null, leaveNowRoute: status(cur), startWeather: start.status, endWeather: end.status },
       notes: [...notes],
     });
   });

@@ -27,6 +27,7 @@ async function harness(opts: StartOptions = {}) {
 
 // The page sends X-Pretrip: 1 with every trip check.
 const trip = (h: Harness, query: string, headers: Record<string, string> = {}) => h.req({ path: `/api/trip?${query}`, headers: { 'x-pretrip': '1', ...headers } });
+const nothingKept = { time_zone: null, nws_hourly_url: null, nws_checked_at: null };
 const routeCalls = (h: Harness) => h.calls.filter((u) => ROUTE_PATH.test(u.pathname));
 
 function movableClock(start = NOW) {
@@ -42,7 +43,7 @@ describe('the trip if you leave now', () => {
     expect(res.body).toEqual({
       from: { id: home, name: 'Home' },
       to: { id: work, name: 'Work' },
-      timeZone: 'America/Los_Angeles',
+      timeZones: { from: 'America/Los_Angeles', to: 'America/Los_Angeles' },
       bufferMinutes: 10,
       arriveBy: null,
       leave: null,
@@ -52,7 +53,11 @@ describe('the trip if you leave now', () => {
         miles: 25,
         arrival: { at: '2026-12-08T20:12:00.000Z', time: '12:12 PM', day: 'Tue, Dec 8', today: true },
       },
-      sources: { arriveByRoute: null, leaveNowRoute: 'ok' },
+      weather: {
+        start: { place: 'Home', when: 'now', at: '2026-12-08T19:00:00.000Z', time: '11:00 AM', day: 'Tue, Dec 8', today: true, temperatureF: 49, rainChance: 20, windMph: 8, summary: 'Mostly Cloudy' },
+        end: { place: 'Work', when: 'arrive', at: '2026-12-08T20:12:00.000Z', time: '12:12 PM', day: 'Tue, Dec 8', today: true, temperatureF: 50, rainChance: 20, windMph: 8, summary: 'Mostly Cloudy' },
+      },
+      sources: { arriveByRoute: null, leaveNowRoute: 'ok', startWeather: 'ok', endWeather: 'ok' },
       notes: [],
     });
     expect(h.calls).toHaveLength(1);
@@ -131,7 +136,7 @@ describe('leaving by an arrive-by time', () => {
       travelMinutes: 95,
     });
     expect(res.body.now).toMatchObject({ travelMinutes: 72, trafficMinutes: 12 });
-    expect(res.body.sources).toEqual({ arriveByRoute: 'ok', leaveNowRoute: 'ok' });
+    expect(res.body.sources).toEqual({ arriveByRoute: 'ok', leaveNowRoute: 'ok', startWeather: 'ok', endWeather: 'ok' });
     expect(res.body.notes).toEqual([]);
 
     expect(h.calls).toHaveLength(2);
@@ -221,11 +226,11 @@ describe('the route cache', () => {
   test('the same trip within 3 minutes makes no TomTom call, and the arrival moves with the clock', async () => {
     const clock = movableClock();
     const { h, home, work } = await harness({ clock: clock.now, fetch: fakeRoutes({ clock: clock.now }) });
-    expect((await trip(h, `from=${home}&to=${work}&arriveBy=17:30`)).body.sources).toEqual({ arriveByRoute: 'ok', leaveNowRoute: 'ok' });
+    expect((await trip(h, `from=${home}&to=${work}&arriveBy=17:30`)).body.sources).toEqual({ arriveByRoute: 'ok', leaveNowRoute: 'ok', startWeather: 'ok', endWeather: 'ok' });
     clock.advance(ROUTE_CACHE_MS - 1000);
     const again = await trip(h, `from=${home}&to=${work}&arriveBy=17:30`);
     expect(routeCalls(h)).toHaveLength(2);
-    expect(again.body.sources).toEqual({ arriveByRoute: 'cached', leaveNowRoute: 'cached' });
+    expect(again.body.sources).toEqual({ arriveByRoute: 'cached', leaveNowRoute: 'cached', startWeather: 'cached', endWeather: 'cached' });
     expect(again.body.now.arrival.time).toBe('12:14 PM');
     expect(again.body.leave).toMatchObject({ time: '3:45 PM', minutesFromNow: 282 });
   });
@@ -286,8 +291,10 @@ describe('the route cache', () => {
     // Each check reads the clock once for itself and once in the route cache,
     // and the one TomTom call reads it once for the daily count: five reads
     // mean both checks have reached the cache while the call is still open.
+    // With no NWS User-Agent, the weather reads no clock.
     let reads = 0;
     const { h, home, work } = await harness({
+      userAgent: undefined,
       clock: () => {
         reads += 1;
         return NOW;
@@ -313,14 +320,15 @@ describe('the route cache', () => {
     for (let i = 0; i < 48; i += 1) ids.push(seedPlace(h.db, `P${i}`, 40 + i / 10, -120));
     for (const id of ids) for (const t of ['06:00', '07:00', '08:00']) await trip(h, `from=${home}&to=${id}&arriveBy=${t}`);
     const before = routeCalls(h).length;
-    const cached = { arriveByRoute: 'cached', leaveNowRoute: 'cached' };
+    // Every forecast is still kept (49 of them, under that cache's cap).
+    const cached = { arriveByRoute: 'cached', leaveNowRoute: 'cached', startWeather: 'cached', endWeather: 'cached' };
     // Each place added 4 routes, in this order: arrive by 06:00, leave now,
     // arrive by 07:00, arrive by 08:00. That is 192 routes, and the newest 100
     // are kept: from ids[23]'s first route on.
     expect((await trip(h, `from=${home}&to=${ids[40]}&arriveBy=07:00`)).body.sources).toEqual(cached);
     expect((await trip(h, `from=${home}&to=${ids[23]}&arriveBy=06:00`)).body.sources).toEqual(cached);
     expect(routeCalls(h).length).toBe(before);
-    expect((await trip(h, `from=${home}&to=${ids[22]}&arriveBy=08:00`)).body.sources).toEqual({ arriveByRoute: 'ok', leaveNowRoute: 'ok' });
+    expect((await trip(h, `from=${home}&to=${ids[22]}&arriveBy=08:00`)).body.sources).toEqual({ arriveByRoute: 'ok', leaveNowRoute: 'ok', startWeather: 'cached', endWeather: 'cached' });
     // The first trip's routes were pushed out long ago.
     await trip(h, `from=${home}&to=${ids[0]}&arriveBy=06:00`);
     expect(routeCalls(h).length).toBe(before + 4);
@@ -355,13 +363,15 @@ describe('refused checks', () => {
     ['from=99&to=1', 404, 'There is no saved place with that ID.'],
   ];
   for (const [query, status, error] of cases) {
-    test(`"${query}" is refused with ${status} and costs no TomTom request`, async () => {
+    test(`"${query}" is refused with ${status}, and costs no TomTom request and no weather lookup`, async () => {
       const { h } = await harness();
       const res = await trip(h, query);
       expect(res.status).toBe(status);
       expect(res.body).toEqual({ error });
       expect(h.calls).toHaveLength(0);
       expect(h.usage.today(NOW)).toBe(0);
+      expect(h.nwsCalls).toHaveLength(0);
+      expect(h.db.prepare('SELECT time_zone, nws_hourly_url, nws_checked_at FROM places').all()).toEqual([nothingKept, nothingKept]);
     });
   }
 
@@ -371,6 +381,7 @@ describe('refused checks', () => {
     expect((await trip(h, `from=${home}&to=${work}`, { origin: 'http://evil.example' })).status).toBe(403);
     expect((await trip(h, `from=${home}&to=${work}`, { 'sec-fetch-site': 'same-site' })).status).toBe(403);
     expect(h.calls).toHaveLength(0);
+    expect(h.nwsCalls).toHaveLength(0);
   });
 
   test('a check without the X-Pretrip header (a plain link, an image, a form) is refused before TomTom is asked', async () => {
@@ -383,6 +394,8 @@ describe('refused checks', () => {
     }
     expect(h.calls).toHaveLength(0);
     expect(h.usage.today(NOW)).toBe(0);
+    expect(h.nwsCalls).toHaveLength(0);
+    expect(h.db.prepare('SELECT time_zone, nws_hourly_url, nws_checked_at FROM places').all()).toEqual([nothingKept, nothingKept]);
   });
 
   test('only GET: a POST to the trip is not found', async () => {
@@ -404,7 +417,7 @@ describe('when TomTom is not there', () => {
     const res = await trip(h, `from=${home}&to=${work}&arriveBy=17:30`);
     expect(res.status).toBe(200);
     expect(res.body).toMatchObject({ from: { name: 'Home' }, to: { name: 'Work' }, arriveBy: { time: '5:30 PM' }, leave: null, now: null });
-    expect(res.body.sources).toEqual({ arriveByRoute: 'unavailable', leaveNowRoute: 'unavailable' });
+    expect(res.body.sources).toEqual({ arriveByRoute: 'unavailable', leaveNowRoute: 'unavailable', startWeather: 'ok', endWeather: 'ok' });
     expect(res.body.notes).toEqual(['Routes unavailable: TOMTOM_API_KEY is not set in .env.']);
     expect(h.logs).toEqual([
       '[pretrip] Trip "Home" to "Work": arrive-by route failed (TOMTOM_API_KEY is not set)',
@@ -417,7 +430,7 @@ describe('when TomTom is not there', () => {
     const { h, home, work } = await harness({ limit: 0 });
     const res = await trip(h, `from=${home}&to=${work}&arriveBy=17:30`);
     expect(res.body.notes).toEqual(["TomTom's daily limit for pretrip (0 requests) is reached, so routes are unavailable. Try again tomorrow."]);
-    expect(res.body.sources).toEqual({ arriveByRoute: 'unavailable', leaveNowRoute: 'unavailable' });
+    expect(res.body.sources).toEqual({ arriveByRoute: 'unavailable', leaveNowRoute: 'unavailable', startWeather: 'ok', endWeather: 'ok' });
     expect(h.logs).toEqual([
       "[pretrip] Trip \"Home\" to \"Work\": arrive-by route failed (TomTom's daily limit is reached)",
       "[pretrip] Trip \"Home\" to \"Work\": leave-now route failed (TomTom's daily limit is reached)",
@@ -428,7 +441,7 @@ describe('when TomTom is not there', () => {
   test('one request left: the arrive-by route gets it, the leave-now route says the limit is reached', async () => {
     const { h, home, work } = await harness({ limit: 1 });
     const res = await trip(h, `from=${home}&to=${work}&arriveBy=17:30`);
-    expect(res.body.sources).toEqual({ arriveByRoute: 'ok', leaveNowRoute: 'unavailable' });
+    expect(res.body.sources).toEqual({ arriveByRoute: 'ok', leaveNowRoute: 'unavailable', startWeather: 'ok', endWeather: 'ok' });
     expect(res.body.leave).toMatchObject({ kind: 'leave-by', time: '3:45 PM' });
     expect(res.body.notes).toEqual([expect.stringMatching(/^TomTom's daily limit for pretrip \(1 request\) is reached/)]);
     expect(h.calls).toHaveLength(1);
@@ -441,7 +454,7 @@ describe('when TomTom is not there', () => {
     expect(res.status).toBe(200);
     expect(res.body.leave).toBeNull();
     expect(res.body.now).toMatchObject({ travelMinutes: 72 });
-    expect(res.body.sources).toEqual({ arriveByRoute: 'unavailable', leaveNowRoute: 'ok' });
+    expect(res.body.sources).toEqual({ arriveByRoute: 'unavailable', leaveNowRoute: 'ok', startWeather: 'ok', endWeather: 'ok' });
     expect(res.body.notes).toEqual(['Leave-by time unavailable right now (TomTom: HTTP 500).']);
     expect(h.logs).toContain('[pretrip] Trip "Home" to "Work": arrive-by route failed (TomTom HTTP 500)');
   });

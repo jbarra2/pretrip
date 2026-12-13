@@ -101,9 +101,9 @@ export function rfc3339(instant: Date, tz: string): string {
   return `${w.year}-${pad(w.month)}-${pad(w.day)}T${pad(w.hour)}:${pad(w.minute)}:${pad(w.second)}${sign}${pad(Math.floor(abs / 60))}:${pad(abs % 60)}`;
 }
 
-// "7:42 AM"
-export function clock(instant: Date, tz: string): string {
-  return new Intl.DateTimeFormat('en-US', { timeZone: tz, hour: 'numeric', minute: '2-digit' }).format(instant);
+// "7:42 AM", or "7:42 AM PST" with the zone named.
+export function clock(instant: Date, tz: string, withZone = false): string {
+  return new Intl.DateTimeFormat('en-US', { timeZone: tz, hour: 'numeric', minute: '2-digit', ...(withZone ? { timeZoneName: 'short' } : {}) }).format(instant);
 }
 
 // "Wed, Dec 9"
