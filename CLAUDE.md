@@ -53,7 +53,7 @@ Times are shown in the place's own time zone (default `America/Los_Angeles`), an
 
 - `main` is the source of truth. `develop` is where tested work rests before release. Feature branches (`feature/<topic>`) come off `develop`.
 - The owner makes every commit and every push. Claude Code stages the files that belong in a commit, by name, and suggests a one-line message. It never commits, pushes, merges or opens a pull request.
-- Claude Code never commits to, merges into, rebases, moves or switches to `main`. Releases are the owner's: a signed `--no-ff` merge of `develop` into `main`.
+- Claude Code never commits to, merges into, rebases, moves or switches to `main`. Releases are the owner's: a `--no-ff` merge of `develop` into `main`.
 - Commit messages read like ordinary commits: no `Co-Authored-By`, no "Generated with Claude Code", no session links, and no mention of Claude in commits or pull requests.
 - Never skip or switch off the git hooks.
 - Commit often, so a working state is always easy to roll back to.
