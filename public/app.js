@@ -293,6 +293,7 @@ function setUpTripForm() {
       status.textContent = err instanceof Error ? err.message : String(err);
     } finally {
       button.disabled = false;
+      void refreshUsage();
     }
   });
 }
@@ -339,8 +340,44 @@ function setUpAddForm() {
       status.textContent = err instanceof Error ? err.message : String(err);
     } finally {
       button.disabled = false;
+      void refreshUsage();
     }
   });
+}
+
+/**
+ * True when the status says TomTom's daily count is used up.
+ * @param {any} tomtom
+ */
+function atLimit(tomtom) {
+  return typeof tomtom?.requestsToday === 'number' && typeof tomtom?.dailyLimit === 'number' && tomtom.requestsToday >= tomtom.dailyLimit && Boolean(tomtom.resetsAt);
+}
+
+/**
+ * Shows the day's TomTom count under the page, or hides it with no key.
+ * @param {any} status
+ */
+function renderUsage(status) {
+  const line = el('usage');
+  const tomtom = status?.tomtom;
+  if (!tomtom?.keySet || typeof tomtom.requestsToday !== 'number' || typeof tomtom.dailyLimit !== 'number') {
+    line.hidden = true;
+    return;
+  }
+  let text = `TomTom requests today: ${tomtom.requestsToday.toLocaleString('en-US')} of ${tomtom.dailyLimit.toLocaleString('en-US')}.`;
+  if (atLimit(tomtom)) text += ` The daily limit is reached until ${moment(tomtom.resetsAt)}.`;
+  line.textContent = text;
+  line.hidden = false;
+}
+
+// After a trip check or a save, the count has moved on. A failure here keeps
+// the line as it was: the trip or the save already said what went wrong.
+async function refreshUsage() {
+  try {
+    renderUsage(await api('/api/status'));
+  } catch {
+    // Nothing to add.
+  }
 }
 
 async function loadStatus() {
@@ -348,6 +385,10 @@ async function loadStatus() {
     const body = await api('/api/status');
     if (!body?.tomtom?.keySet) showNote('TomTom key not set: add TOMTOM_API_KEY to .env and restart, to look up addresses and routes.');
     if (!body?.nws?.userAgentSet) showNote('Weather not set up: add NWS_USER_AGENT to .env and restart.');
+    if (body?.tomtom?.keySet && atLimit(body.tomtom)) {
+      showNote(`TomTom's daily limit for pretrip (${body.tomtom.dailyLimit.toLocaleString('en-US')} requests) is reached, so routes and address lookups are unavailable. Try again after ${moment(body.tomtom.resetsAt)}.`);
+    }
+    renderUsage(body);
   } catch (err) {
     showNote(err instanceof Error ? err.message : String(err));
   }

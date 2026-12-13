@@ -90,6 +90,11 @@ main {
   font-size: 0.875rem;
 }
 
+.usage {
+  margin: 1rem 0 0;
+  text-align: center;
+}
+
 .error {
   color: var(--danger);
 }

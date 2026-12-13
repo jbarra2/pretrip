@@ -5,7 +5,9 @@ import { Router, type Request, type Response } from 'express';
 import { z } from 'zod';
 import type { Db } from './db.ts';
 import type { Log } from './log.ts';
+import { DEFAULT_TIME_ZONE } from './time.ts';
 import { TomTomError, type TomTom } from './tomtom.ts';
+import { resetLabel } from './usage.ts';
 
 export const MAX_PLACES = 50;
 export const NAME_MAX = 40;
@@ -159,7 +161,9 @@ export function placesRouter(deps: { store: PlaceStore; tomtom: TomTom; log: Log
       log(`Could not save place "${name}": ${err.reason === 'failed' ? `TomTom ${err.message}` : err.reason === 'daily-limit' ? "TomTom's daily limit is reached" : err.message}`);
       if (err.reason === 'no-key') return fail(res, 503, 'Addresses can\'t be looked up: TOMTOM_API_KEY is not set in .env. Nothing was saved.');
       if (err.reason === 'daily-limit')
-        return fail(res, 503, `TomTom's daily limit for pretrip (${dailyLimit.toLocaleString('en-US')} requests) is reached. Try again tomorrow. Nothing was saved.`);
+        // A place being saved has no zone yet: the reset is told in Pacific
+        // time, and says so.
+        return fail(res, 503, `TomTom's daily limit for pretrip (${dailyLimit.toLocaleString('en-US')} requests) is reached. Try again after ${resetLabel(now(), DEFAULT_TIME_ZONE, true)}. Nothing was saved.`);
       return fail(res, 502, `Couldn't look up that address right now (TomTom: ${err.message}). Nothing was saved.`);
     }
     if (!found) {

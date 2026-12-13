@@ -437,13 +437,68 @@ describe('when TomTom is not there', () => {
   test('the daily limit reached: no call, and the page is told why', async () => {
     const { h, home, work } = await harness({ limit: 0 });
     const res = await trip(h, `from=${home}&to=${work}&arriveBy=17:30`);
-    expect(res.body.notes).toEqual(["TomTom's daily limit for pretrip (0 requests) is reached, so routes are unavailable. Try again tomorrow."]);
+    // The count starts again at midnight UTC: 4:00 PM in Los Angeles.
+    expect(res.body.notes).toEqual(["TomTom's daily limit for pretrip (0 requests) is reached, so routes are unavailable. Try again after 4:00 PM."]);
     expect(res.body.sources).toEqual({ arriveByRoute: 'unavailable', leaveNowRoute: 'unavailable', startWeather: 'ok', endWeather: 'ok' });
     expect(h.logs).toEqual([
       "[pretrip] Trip \"Home\" to \"Work\": arrive-by route failed (TomTom's daily limit is reached)",
       "[pretrip] Trip \"Home\" to \"Work\": leave-now route failed (TomTom's daily limit is reached)",
     ]);
     expect(h.calls).toHaveLength(0);
+  });
+
+  test('the real limit of 2,000 is written with its comma', async () => {
+    const { h, home, work } = await harness();
+    for (let i = 0; i < 2000; i += 1) h.usage.reserve(NOW);
+    const res = await trip(h, `from=${home}&to=${work}`);
+    expect(res.body.notes).toEqual(["TomTom's daily limit for pretrip (2,000 requests) is reached, so routes are unavailable. Try again after 4:00 PM."]);
+  });
+
+  test("the daily limit after 4 PM: try again tomorrow afternoon, naming the day, in the start's own zone", async () => {
+    const late = await harness({ limit: 0, clock: () => new Date('2026-12-09T01:00:00Z') });
+    const res = await trip(late.h, `from=${late.home}&to=${late.work}`);
+    expect(res.body.notes).toEqual(["TomTom's daily limit for pretrip (0 requests) is reached, so routes are unavailable. Try again after 4:00 PM (Wed, Dec 9)."]);
+
+    // Starting in Denver, midnight UTC is 5:00 PM there; the trip crosses into
+    // Pacific time, so like every other time on it, this one names its zone.
+    const denver = await harness({ limit: 0, nws: fakeNws({ zoneOf: (lat) => (lat < 47.3 ? 'America/Denver' : 'America/Los_Angeles') }) });
+    const res2 = await trip(denver.h, `from=${denver.home}&to=${denver.work}`);
+    expect(res2.body.notes).toEqual(["TomTom's daily limit for pretrip (0 requests) is reached, so routes are unavailable. Try again after 5:00 PM MST."]);
+    // Both ends in Denver: one zone, so no zone name.
+    const bothDenver = await harness({ limit: 0, nws: fakeNws({ zoneOf: () => 'America/Denver' }) });
+    const res3 = await trip(bothDenver.h, `from=${bothDenver.home}&to=${bothDenver.work}`);
+    expect(res3.body.notes).toEqual(["TomTom's daily limit for pretrip (0 requests) is reached, so routes are unavailable. Try again after 5:00 PM."]);
+  });
+
+  test('the arrive-by route timing out still shows the trip if you leave now', async () => {
+    const ok = fakeRoutes();
+    const { h, home, work } = await harness({
+      timeoutMs: 250,
+      fetch: async (u, i) => (u.searchParams.has('arriveAt') ? new Promise<Response>(() => {}) : ok(u, i)),
+    });
+    const res = await trip(h, `from=${home}&to=${work}&arriveBy=17:30`);
+    expect(res.status).toBe(200);
+    expect(res.body.leave).toBeNull();
+    expect(res.body.now).toMatchObject({ travelMinutes: 72 });
+    expect(res.body.sources).toEqual({ arriveByRoute: 'unavailable', leaveNowRoute: 'ok', startWeather: 'ok', endWeather: 'ok' });
+    expect(res.body.notes).toEqual(['Leave-by time unavailable right now (TomTom: timed out).']);
+  });
+
+  test('every source failing at once still answers, with a note for each and nothing else missing', async () => {
+    const down = async () => json({}, 503);
+    const { h, home, work } = await harness({ fetch: down, nws: down });
+    const res = await trip(h, `from=${home}&to=${work}&arriveBy=17:30`);
+    expect(res.status).toBe(200);
+    expect(res.body).toMatchObject({ from: { name: 'Home' }, to: { name: 'Work' }, arriveBy: { time: '5:30 PM' }, leave: null, now: null, weather: { start: null, end: null }, wear: null });
+    expect(res.body.sources).toEqual({ arriveByRoute: 'unavailable', leaveNowRoute: 'unavailable', startWeather: 'unavailable', endWeather: 'unavailable' });
+    expect(res.body.notes).toEqual([
+      'Leave-by time unavailable right now (TomTom: HTTP 503).',
+      'Traffic unavailable right now (TomTom: HTTP 503).',
+      'Weather at Home unavailable right now (NWS: HTTP 503).',
+      'Weather at Work unavailable right now (NWS: HTTP 503).',
+      "Home's time zone isn't known yet, so its times are in Pacific time.",
+      "Work's time zone isn't known yet, so its times are in Pacific time.",
+    ]);
   });
 
   test('one request left: the arrive-by route gets it, the leave-now route says the limit is reached', async () => {

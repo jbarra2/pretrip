@@ -109,14 +109,14 @@ function check(ok: unknown, what: string) {
 
 const work = mkdtempSync(path.join(tmpdir(), 'pretrip-browser-'));
 const db = openDb(path.join(work, 'data', 'pretrip.db'));
-const server = await listen(
-  createApp(appDeps({ config: { tomtomKey: 'BROWSER-TEST-KEY', nwsUserAgent: 'pretrip-browser-test (nobody@example.invalid)' }, db, log: () => {}, fetch: fakeTomTom, nwsFetch: fakeWeather, now: clock })),
-  0,
-);
+const mainDeps = appDeps({ config: { tomtomKey: 'BROWSER-TEST-KEY', nwsUserAgent: 'pretrip-browser-test (nobody@example.invalid)' }, db, log: () => {}, fetch: fakeTomTom, nwsFetch: fakeWeather, now: clock });
+const server = await listen(createApp(mainDeps), 0);
 const pageUrl = `http://127.0.0.1:${portOf(server)}/`;
 // A second server with neither setting, for the notes that say so.
 const bareDb = openDb(':memory:');
-const bare = await listen(createApp(appDeps({ config: { tomtomKey: undefined, nwsUserAgent: undefined }, db: bareDb, log: () => {}, now: clock })), 0);
+// Its daily limit is 0, so it is "at the limit" without a key: the page must
+// still say only that the key is missing.
+const bare = await listen(createApp(appDeps({ config: { tomtomKey: undefined, nwsUserAgent: undefined }, db: bareDb, log: () => {}, now: clock, tomtomDailyLimit: 0 })), 0);
 // A third server with a 15 minute buffer, so the frost minutes (10) and the
 // buffer can't be mistaken for each other on the page. Two made-up places.
 const bufferDb = openDb(':memory:');
@@ -127,6 +127,10 @@ const buffered = await listen(
   createApp(appDeps({ config: { tomtomKey: 'BROWSER-TEST-KEY', nwsUserAgent: 'pretrip-browser-test (nobody@example.invalid)', bufferMinutes: 15 }, db: bufferDb, log: () => {}, fetch: fakeTomTom, nwsFetch: fakeWeather, now: clock })),
   0,
 );
+// A fourth server with the real daily limit of 2,000, used up just before the page opens.
+const limitedDb = openDb(':memory:');
+const limitedDeps = appDeps({ config: { tomtomKey: 'BROWSER-TEST-KEY', nwsUserAgent: 'pretrip-browser-test (nobody@example.invalid)' }, db: limitedDb, log: () => {}, fetch: fakeTomTom, nwsFetch: fakeWeather, now: clock });
+const limited = await listen(createApp(limitedDeps), 0);
 const profile = path.join(work, 'profile');
 const browser = spawn(findBrowser(), ['--headless=new', '--remote-debugging-port=0', `--user-data-dir=${profile}`, '--no-first-run', '--disable-extensions', 'about:blank'], { stdio: 'ignore' });
 
@@ -152,8 +156,13 @@ try {
   // Paths whose response has been read in full, for waiting on one.
   const responseUrls = new Map<string, string>();
   const loaded = new Set<string>();
+  // Every request's path, and how many /api/status requests have failed.
+  const requestPaths = new Map<string, string>();
+  let statusFailures = 0;
   ws.addEventListener('message', (e) => {
     const msg = JSON.parse(String(e.data));
+    if (msg.method === 'Network.requestWillBeSent') requestPaths.set(msg.params.requestId, new URL(msg.params.request.url).pathname);
+    if (msg.method === 'Network.loadingFailed' && requestPaths.get(msg.params.requestId) === '/api/status') statusFailures += 1;
     if (msg.id && pending.has(msg.id)) {
       pending.get(msg.id)!(msg);
       pending.delete(msg.id);
@@ -198,6 +207,8 @@ try {
   await waitFor("document.readyState === 'complete'");
   check(await waitFor("document.getElementById('notes').textContent.includes('Weather not set up')"), 'a missing NWS setting is named in a note');
   check(await evaluate("document.getElementById('notes').textContent.includes('TomTom key not set')"), 'a missing TomTom key is named in a note');
+  check(await evaluate("document.getElementById('usage').hidden"), 'with no TomTom key, there is no request count');
+  check(await evaluate("!document.getElementById('notes').textContent.includes('daily limit')"), 'with no TomTom key, no daily-limit note either, whatever the count');
 
   loaded.clear();
   await send('Page.navigate', { url: pageUrl });
@@ -210,6 +221,10 @@ try {
 
   check(await evaluate("document.getElementById('places-empty').hidden === false"), 'an empty list says so');
   check(await evaluate("document.getElementById('notes').textContent === ''"), 'with both settings in place, no setup note shows');
+  check(
+    await waitFor("!document.getElementById('usage').hidden && document.getElementById('usage').textContent === 'TomTom requests today: 0 of 2,000.'"),
+    "the page shows the day's TomTom count under everything",
+  );
   check(await evaluate("document.getElementById('trip-form').hidden && !document.getElementById('trip-need-places').hidden"), 'with no places, the trip check asks for two');
 
   await add('Home', '100 Example St, Exampleville');
@@ -225,10 +240,21 @@ try {
   check(await waitFor(`${status}.startsWith('There is already a saved place with that name')`), 'a duplicate name is refused');
   await add('Gym', '1 Nowhere Ln');
   check(await waitFor(`${status}.startsWith('TomTom found no match')`), 'an address with no match is explained');
+  // That refused save still spent a TomTom request, and the count says so.
+  const afterRefused = mainDeps.usage.today(clock());
+  check(
+    afterRefused > 0 && (await waitFor(`document.getElementById('usage').textContent === 'TomTom requests today: ${afterRefused} of 2,000.'`)),
+    `after a refused save that asked TomTom, the count follows the server's (${afterRefused})`,
+  );
   check(await evaluate(`${names} === 'Home'`), 'nothing refused was listed');
 
   await add('Work', '200 Example Ave');
   check(await waitFor(`${names} === 'Home,Work'`), 'places are listed by name');
+  const afterSaves = mainDeps.usage.today(clock());
+  check(
+    afterSaves > 0 && (await waitFor(`document.getElementById('usage').textContent === 'TomTom requests today: ${afterSaves} of 2,000.'`)),
+    `after a save, the count under the page follows the server's (${afterSaves})`,
+  );
 
   // The trip check. The server's clock is fixed at 11:00 AM in Los Angeles.
   const headline = "document.getElementById('trip-headline').textContent";
@@ -255,10 +281,32 @@ try {
   await checkTrip('');
   check(await waitFor(`${headline} === '1 hr 12 min to Work. Leave now to arrive about 12:12 PM.'`), 'with no arrive-by time, it shows the trip if you leave now');
   check(await evaluate("document.getElementById('trip-details').textContent.includes('Traffic is adding 12 min.')"), 'it says what traffic adds');
+  // Every address looked up so far and one route: the count follows the server's.
+  const counted = mainDeps.usage.today(clock());
+  check(
+    counted > 0 && (await waitFor(`document.getElementById('usage').textContent === 'TomTom requests today: ${counted} of 2,000.'`)),
+    `after a trip check, the count under the page follows the server's (${counted})`,
+  );
   check(await weatherIs(['Home now', 49], ['Work, when you arrive at 12:12 PM', 50]), 'leaving now, it shows the weather at the start now and at the destination on arrival');
   check(await evaluate("!document.getElementById('trip-weather').hidden && document.getElementById('weather-heading').textContent === 'Weather'"), 'the weather list has its heading');
   check(await evaluate(`${wearList} === 'Jacket: 49\u00b0F at Home.'`), 'below 50 degrees at the start, it says to wear a jacket, naming the place');
   check(await evaluate("!document.getElementById('trip-wear').hidden && document.getElementById('wear-heading').textContent === 'Wear or bring'"), 'the wear-or-bring list has its heading');
+  // The status can't be read after a trip: the count line keeps what it said.
+  const before = String(await evaluate("document.getElementById('usage').textContent"));
+  const failedBefore = statusFailures;
+  await send('Network.setBlockedURLs', { urls: ['*/api/status*'] });
+  await checkTrip('09:15');
+  check(await waitFor(`${headline}.startsWith('Leave by ')`), 'a trip check works while the status is out of reach');
+  // Wait until the refresh has really failed, then give the page a full
+  // second to (wrongly) do anything about it.
+  for (let i = 0; i < 100 && statusFailures === failedBefore; i += 1) await sleep(50);
+  check(statusFailures > failedBefore, 'the refresh after the trip did fail');
+  await sleep(1000);
+  check(
+    mainDeps.usage.today(clock()) > counted && (await evaluate(`document.getElementById('usage').textContent === ${JSON.stringify(before)} && !document.getElementById('usage').hidden`)),
+    'when the count cannot be refreshed, the line keeps its last text',
+  );
+  await send('Network.setBlockedURLs', { urls: [] });
   await checkTrip('17:30');
   check(await waitFor(`${headline} === 'Leave by 3:45 PM'`), 'with an arrive-by time, it shows when to leave');
   check(await evaluate(`${details}.includes('Expected drive then: 1 hr 35 min.') && ${details}.includes('The leave-by time includes your 10 min buffer.')`), 'it names the buffer as part of the leave-by time');
@@ -471,20 +519,56 @@ try {
   check(await waitFor(`${headline} === "Leave now. You'll arrive about 22 min late, at 7:52 PM."`), 'late with a 15 minute buffer, the arrival counts the 10 frost minutes');
   check(await evaluate(`${details}.includes('That arrival counts 10 min to clear frost first.')`), 'and the details name the 10 frost minutes, not the buffer');
 
+  // The daily limit, on a server with the real limit of 2,000. Each case sets
+  // the clock itself and opens the page afresh.
+  const openLimited = async () => {
+    loaded.clear();
+    await send('Page.navigate', { url: `http://127.0.0.1:${portOf(limited)}/` });
+    await waitFor("document.readyState === 'complete'");
+    for (let i = 0; i < 100 && !loaded.has('/api/status'); i += 1) await sleep(50);
+    await sleep(100);
+  };
+  const notesText = "document.getElementById('notes').textContent";
+  const usageText = "document.getElementById('usage').textContent";
+  // 11:00 AM: one request left, so no note yet.
+  clockMs = NOW.getTime();
+  for (let i = 0; i < 1999; i += 1) limitedDeps.usage.reserve(clock());
+  await openLimited();
+  check(await evaluate(`${notesText} === '' && ${usageText} === 'TomTom requests today: 1,999 of 2,000.'`), 'one request below the limit, there is no limit note');
+  // Used up in the morning: it starts again at 4:00 PM today, named as Pacific time.
+  limitedDeps.usage.reserve(clock());
+  await openLimited();
+  check(
+    await waitFor(`${notesText} === "TomTom's daily limit for pretrip (2,000 requests) is reached, so routes and address lookups are unavailable. Try again after 4:00 PM PST."`),
+    'with the daily limit used up, the page says so as it opens, and when to try again',
+  );
+  check(await evaluate(`${usageText} === 'TomTom requests today: 2,000 of 2,000. The daily limit is reached until 4:00 PM PST.'`), 'and the count under the page says the limit is reached');
+  // Used up at 6:30 PM, past midnight UTC: it starts again at 4:00 PM tomorrow.
+  clockMs = new Date('2026-12-09T02:30:00Z').getTime();
+  for (let i = 0; i < 2000; i += 1) limitedDeps.usage.reserve(clock());
+  await openLimited();
+  check(
+    await waitFor(`${notesText} === "TomTom's daily limit for pretrip (2,000 requests) is reached, so routes and address lookups are unavailable. Try again after 4:00 PM PST (Wed, Dec 9)."`),
+    'used up in the evening, the note names tomorrow',
+  );
+  check(await evaluate(`${usageText} === 'TomTom requests today: 2,000 of 2,000. The daily limit is reached until 4:00 PM PST (Wed, Dec 9).'`), 'and so does the count under the page');
+
   check(writes.length >= 6 && writes.every((w) => w.method === 'DELETE' || w.type === 'application/json'), 'every save is sent as JSON');
-  // The browser logs each refused request (400, 409, 422) itself: expected.
-  const unexpected = errors.filter((e) => !/status of (400|409|422)/.test(e));
+  // The browser logs each refused request (400, 409, 422) itself, and the
+  // status request blocked on purpose: expected.
+  const unexpected = errors.filter((e) => !/status of (400|409|422)|ERR_BLOCKED_BY_CLIENT/.test(e));
   check(unexpected.length === 0, `no other console errors or exceptions${unexpected.length ? `: ${unexpected.join(' | ')}` : ''}`);
   ws.close();
 } finally {
   browser.kill();
-  for (const s of [server, bare, buffered]) {
+  for (const s of [server, bare, buffered, limited]) {
     s.closeAllConnections();
     await new Promise((r) => s.close(r));
   }
   db.close();
   bareDb.close();
   bufferDb.close();
+  limitedDb.close();
   await sleep(500);
   rmSync(work, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
 }

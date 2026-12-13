@@ -24,6 +24,7 @@ import { hourAt, type NwsError } from './nws.ts';
 import type { PlacePoint, PlaceStore } from './places.ts';
 import { clock, DEFAULT_TIME_ZONE, dayLabel, nextAt, rfc3339, sameDay } from './time.ts';
 import { TomTomError, type Route, type TomTom } from './tomtom.ts';
+import { resetLabel } from './usage.ts';
 import type { ForecastResult, PointResult, WeatherService } from './weather.ts';
 import { frostMinutes, wearOrBring } from './wear.ts';
 
@@ -81,10 +82,12 @@ export function tripRouter(deps: {
   const cached = ttlCache<Route>(now, ROUTE_CACHE_MS, ROUTE_CACHE_MAX);
   const router = Router();
 
-  const note = (e: TomTomError, what: string) => {
+  // `tz` is the start's zone, for when the daily count starts again; across
+  // two zones, that time names its zone like every other.
+  const note = (e: TomTomError, what: string, t: Date, tz: string, named: boolean) => {
     if (e.reason === 'no-key') return 'Routes unavailable: TOMTOM_API_KEY is not set in .env.';
     if (e.reason === 'daily-limit')
-      return `TomTom's daily limit for pretrip (${dailyLimit.toLocaleString('en-US')} ${dailyLimit === 1 ? 'request' : 'requests'}) is reached, so routes are unavailable. Try again tomorrow.`;
+      return `TomTom's daily limit for pretrip (${dailyLimit.toLocaleString('en-US')} ${dailyLimit === 1 ? 'request' : 'requests'}) is reached, so routes are unavailable. Try again after ${resetLabel(t, tz, named)}.`;
     return `${what} unavailable right now (TomTom: ${e.message}).`;
   };
 
@@ -157,7 +160,7 @@ export function tripRouter(deps: {
     const notes = new Set<string>();
     const fail = (g: Got | undefined, what: string, which: string) => {
       if (!g || g.ok) return;
-      notes.add(note(g.error, what));
+      notes.add(note(g.error, what, t, fromZone, named));
       const reason = g.error.reason === 'failed' ? `TomTom ${g.error.message}` : g.error.reason === 'daily-limit' ? "TomTom's daily limit is reached" : g.error.message;
       log(`Trip "${from.name}" to "${to.name}": ${which} route failed (${reason})`);
     };

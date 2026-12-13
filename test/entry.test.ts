@@ -98,7 +98,7 @@ describe('npm start (src/server.ts)', () => {
     const places = (await (await fetch(`http://127.0.0.1:${port}/api/places`)).json()) as { places: { name: string }[] };
     expect(places.places.map((p: { name: string }) => p.name)).toEqual(['Seeded']);
     const status = await (await fetch(`http://127.0.0.1:${port}/api/status`)).json();
-    expect(status).toEqual({ tomtom: { keySet: true, requestsToday: 0, dailyLimit: 2000 }, nws: { userAgentSet: false } });
+    expect(status).toMatchObject({ tomtom: { keySet: true, requestsToday: 0, dailyLimit: 2000, last: null }, nws: { userAgentSet: false, last: null } });
     // The NWS line is the last start-up line, so once it is out, a TomTom
     // line would be too.
     await run.saw('NWS_USER_AGENT is not set: weather is unavailable.');

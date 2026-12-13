@@ -237,7 +237,7 @@ describe('when TomTom cannot answer, nothing is saved', () => {
     expect(h.calls).toHaveLength(0);
     expect(rowCount(h.db)).toBe(0);
     // A save that can't call TomTom doesn't use up the day's count.
-    expect((await h.req({ path: '/api/status' })).body.tomtom).toEqual({ keySet: false, requestsToday: 0, dailyLimit: 2000 });
+    expect((await h.req({ path: '/api/status' })).body.tomtom).toMatchObject({ keySet: false, requestsToday: 0, dailyLimit: 2000 });
     expect(h.logs).toEqual(['[pretrip] Could not save place "Home": TOMTOM_API_KEY is not set']);
   });
 
@@ -247,18 +247,33 @@ describe('when TomTom cannot answer, nothing is saved', () => {
     expect((await postPlace(h, 'B', '2 Main St')).status).toBe(201);
     const res = await postPlace(h, 'C', '3 Main St');
     expect(res.status).toBe(503);
-    expect(res.body.error).toBe("TomTom's daily limit for pretrip (2 requests) is reached. Try again tomorrow. Nothing was saved.");
+    // The count starts again at midnight UTC: 4:00 PM in Los Angeles. A place
+    // being saved has no zone yet, so the time names Pacific time.
+    expect(res.body.error).toBe("TomTom's daily limit for pretrip (2 requests) is reached. Try again after 4:00 PM PST. Nothing was saved.");
     expect(h.calls).toHaveLength(2);
     expect(rowCount(h.db)).toBe(2);
     expect(h.logs.at(-1)).toBe('[pretrip] Could not save place "C": TomTom\'s daily limit is reached');
-    expect((await h.req({ path: '/api/status' })).body.tomtom).toEqual({ keySet: true, requestsToday: 2, dailyLimit: 2 });
+    expect((await h.req({ path: '/api/status' })).body.tomtom).toMatchObject({ keySet: true, requestsToday: 2, dailyLimit: 2 });
+  });
+
+  test('the real limit of 2,000 is written with its comma', async () => {
+    const h = await harness();
+    for (let i = 0; i < 2000; i += 1) h.usage.reserve(NOW);
+    const res = await postPlace(h, 'A', '1 Main St');
+    expect(res.body.error).toBe("TomTom's daily limit for pretrip (2,000 requests) is reached. Try again after 4:00 PM PST. Nothing was saved.");
+  });
+
+  test("the daily limit after 4 PM Pacific: try again tomorrow, naming the day, by the server's clock", async () => {
+    const h = await harness({ limit: 0, clock: () => new Date('2026-12-09T01:00:00Z') });
+    const res = await postPlace(h, 'A', '1 Main St');
+    expect(res.body.error).toBe("TomTom's daily limit for pretrip (0 requests) is reached. Try again after 4:00 PM PST (Wed, Dec 9). Nothing was saved.");
   });
 
   test('every TomTom request is counted, including one that fails', async () => {
     const h = await harness({ fetch: async () => json({ error: 'x' }, 500) });
     expect((await postPlace(h, 'A', '1 Main St')).status).toBe(502);
     const status = await h.req({ path: '/api/status' });
-    expect(status.body.tomtom).toEqual({ keySet: true, requestsToday: 1, dailyLimit: 2000 });
+    expect(status.body.tomtom).toMatchObject({ keySet: true, requestsToday: 1, dailyLimit: 2000 });
   });
 
   const failures: [string, FetchLike, RegExp][] = [

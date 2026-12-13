@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { describe, expect, test } from 'vitest';
 import { openDb } from './db.ts';
-import { TOMTOM_DAILY_LIMIT, tomtomUsage, utcDay } from './usage.ts';
+import { nextReset, resetLabel, TOMTOM_DAILY_LIMIT, tomtomUsage, utcDay } from './usage.ts';
 
 describe('the daily TomTom count', () => {
   test('the limit is 2,000, under the free 2,500', () => {
@@ -48,6 +48,31 @@ describe('the daily TomTom count', () => {
     expect(usage.reserve(new Date('2026-12-09T00:00:00Z'))).toBe(true);
     expect(usage.today(new Date('2026-12-09T10:00:00Z'))).toBe(1);
     db.close();
+  });
+
+  test('the count starts again at the next UTC midnight, strictly after now', () => {
+    expect(nextReset(new Date('2026-12-08T19:00:00Z')).toISOString()).toBe('2026-12-09T00:00:00.000Z');
+    expect(nextReset(new Date('2026-12-08T23:59:59.999Z')).toISOString()).toBe('2026-12-09T00:00:00.000Z');
+    // At midnight itself the new day has begun, so the next reset is a day on.
+    expect(nextReset(new Date('2026-12-09T00:00:00Z')).toISOString()).toBe('2026-12-10T00:00:00.000Z');
+    expect(nextReset(new Date('2026-12-31T12:00:00Z')).toISOString()).toBe('2027-01-01T00:00:00.000Z');
+  });
+
+  test("the reset is told in the place's own time: today, or naming the day", () => {
+    const LA = 'America/Los_Angeles';
+    // 11:00 AM PST: the count starts again at 4:00 PM today.
+    expect(resetLabel(new Date('2026-12-08T19:00:00Z'), LA)).toBe('4:00 PM');
+    // 5:00 PM PST is already the next UTC day: the next reset is tomorrow at 4.
+    expect(resetLabel(new Date('2026-12-09T01:00:00Z'), LA)).toBe('4:00 PM (Wed, Dec 9)');
+    // In summer it's 5:00 PM PDT, and in Denver 5:00 PM MST.
+    expect(resetLabel(new Date('2027-07-01T12:00:00Z'), LA)).toBe('5:00 PM');
+    expect(resetLabel(new Date('2026-12-08T19:00:00Z'), 'America/Denver')).toBe('5:00 PM');
+  });
+
+  test('the reset can name its zone, for a time that belongs to no place or to a trip across two zones', () => {
+    expect(resetLabel(new Date('2026-12-08T19:00:00Z'), 'America/Los_Angeles', true)).toBe('4:00 PM PST');
+    expect(resetLabel(new Date('2026-12-09T01:00:00Z'), 'America/Los_Angeles', true)).toBe('4:00 PM PST (Wed, Dec 9)');
+    expect(resetLabel(new Date('2026-12-08T19:00:00Z'), 'America/Denver', true)).toBe('5:00 PM MST');
   });
 
   test('the count survives a restart', async () => {

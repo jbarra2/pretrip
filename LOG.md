@@ -214,3 +214,40 @@ What I set out to build, what I asked the agent (Claude Code) for, what was deci
 **Dropped:** nothing from the plan.
 
 **Result:** what to wear or bring is done and checked live with sample places, pending my own check with real places. **Next:** timeouts, per-source failures, caching and the daily limit (the last Must item).
+
+## 2026-12-12: timeouts, failures, caching and the daily limit
+
+**Asked the agent for:** the last Must item, built and checked end to end like the one before.
+
+**Found already in place:** every outside call gives up after 5 seconds; a source failing leaves the rest of the page, with a note for what's missing; routes are kept for 3 minutes, forecasts for 45, each place's forecast point for 7 days, and each address is looked up once; TomTom requests are counted per UTC day and refused at 2,000. The plan's tests for these were there, apart from the two below.
+
+**Built:**
+
+- `GET /api/status` now also says when the day's TomTom count starts again, and each source's last result: whether its last call answered, when, and if not, a short reason such as "timed out" or "HTTP 503", as the plan's API draft asked.
+- The page shows the day's TomTom count at the bottom ("TomTom requests today: 16 of 2,000."), refreshed after each trip check and each save. When the limit is already used up as the page opens, a note says so and when to try again.
+- The daily-limit messages said "Try again tomorrow", but the count starts again at midnight UTC, which is 4:00 PM in Los Angeles (5:00 PM in summer). After 4 PM "tomorrow" was wrong, and before it, it was later than needed. They now name the time, in the start's own zone for a trip: "Try again after 4:00 PM", or "4:00 PM (Wed, Dec 9)" when it's tomorrow.
+- Tests for two cases in the plan's list that had none: the arrive-by route timing out on its own, and every source failing at once.
+
+**Decided:**
+
+- Each source's last result is kept in memory, not in the database: after a restart it's unknown until the next call.
+- The reason is only ever pretrip's own short wording for that source; any other error keeps none of its text.
+- The status belongs to no place, so its reset time is in Pacific time, and so is the message when saving a place, which has no zone yet; both name it ("4:00 PM PST"). A trip's message names its zone only when the trip crosses two zones, like every other time on it. (Raised by the first test review.)
+- When a trip's two routes end differently, the status gives the one that finished last.
+- When the status can't be read after a trip or a save, the count at the bottom keeps what it last said: the trip or the save has already said what went wrong.
+
+**How it was verified:**
+
+- `npm run verify`: the type-check and 591 offline tests, 30 of them new: each source's last result and its fixed reasons (any other wording, or another source's error, keeps none of its text), the status over HTTP calling nothing outside, the reset time on both sides of 4 PM and in another zone, the limit messages with the real 2,000, one route timing out on its own, and every source failing at once.
+- `npm run test:browser`: 106 checks in headless Edge, 14 of them new: the count at the bottom and its refresh after a trip, a save and a refused save, the count keeping its last text when the status can't be reached, the limit note as the page opens (one request below the limit, at it, and after 4 PM), and no limit note without a key.
+- Deliberate breaks: every one of 53 breaks of a protection made a test fail: 29 at first, then 16 and 8 more for the gaps the test reviews found, each run after the same tests passed on the unbroken code.
+- A live check on 2026-12-12 against the real TomTom and weather service, with sample places: the status showed the day's count moving by one for a trip, both sources' last results as working, and, at 6 PM, the count starting again at 4:00 PM the next day.
+- A walk in a real browser at three widths, light and dark, with a trip shown and with the limit already reached as the page opens: no sideways scrolling and no accessibility or contrast failures.
+- Independent reviews:
+  - Round 1: the security review found nothing at High or Medium; one suggestion was taken, keeping each reason to a fixed list of wordings rather than trusting every error's text. The test review found that a trip across two zones gave its reset time without naming the zone (decided above), and smaller gaps: the reset time when saving a place after 4 PM, the page's limit wording on the same day, one request below the limit, and the count when the status can't be read.
+  - Round 2: the security review again found nothing at High or Medium, and the test review found nothing at High or Medium; its smaller gaps were closed too (the count after a refused save, and the real limit's comma).
+  - Each finding now has a test, proven by breaking the code on purpose.
+
+**Dropped:** nothing from the plan.
+
+**Result:** the Must list is done, pending my own check with real places. **Next:** the Should list: TomTom incidents near the route, NWS alerts at both ends, and the OpenAPI spec.

@@ -12,13 +12,15 @@ import path from 'node:path';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import { DEFAULT_BUFFER_MINUTES, PROJECT_ROOT, type Config } from './config.ts';
 import type { Db } from './db.ts';
+import { sourceHealth, type SourceHealth } from './health.ts';
 import type { Log } from './log.ts';
 import { nws, type Nws } from './nws.ts';
 import { placeStore, placesRouter } from './places.ts';
 import { tomtom, type TomTom } from './tomtom.ts';
 import { tripRouter } from './trip.ts';
 import { realFetch, type FetchLike } from './upstream.ts';
-import { TOMTOM_DAILY_LIMIT, tomtomUsage, type Usage } from './usage.ts';
+import { clock, dayLabel, DEFAULT_TIME_ZONE, sameDay } from './time.ts';
+import { nextReset, TOMTOM_DAILY_LIMIT, tomtomUsage, type Usage } from './usage.ts';
 import { weatherService } from './weather.ts';
 
 export const BODY_LIMIT = '4kb';
@@ -31,6 +33,7 @@ export interface AppDeps {
   usage: Usage;
   log: Log;
   now: () => Date;
+  health: SourceHealth;
   tomtomKeySet: boolean;
   nwsUserAgentSet: boolean;
   bufferMinutes: number;
@@ -54,13 +57,19 @@ export function appDeps(opts: {
 }): AppDeps {
   const now = opts.now ?? (() => new Date());
   const usage = tomtomUsage(opts.db, opts.tomtomDailyLimit ?? TOMTOM_DAILY_LIMIT);
+  // Every call to TomTom and NWS goes through these, so /api/status knows
+  // each source's last result.
+  const health = sourceHealth(now);
+  const tt = tomtom({ key: opts.config.tomtomKey, fetch: opts.fetch ?? realFetch, usage, now, timeoutMs: opts.timeoutMs });
+  const weather = nws({ userAgent: opts.config.nwsUserAgent, fetch: opts.nwsFetch ?? realFetch, timeoutMs: opts.timeoutMs });
   return {
     db: opts.db,
     usage,
     log: opts.log,
     now,
-    tomtom: tomtom({ key: opts.config.tomtomKey, fetch: opts.fetch ?? realFetch, usage, now, timeoutMs: opts.timeoutMs }),
-    nws: nws({ userAgent: opts.config.nwsUserAgent, fetch: opts.nwsFetch ?? realFetch, timeoutMs: opts.timeoutMs }),
+    health,
+    tomtom: { geocode: health.watch('tomtom', tt.geocode), route: health.watch('tomtom', tt.route) },
+    nws: { point: health.watch('nws', weather.point), hourly: health.watch('nws', weather.hourly) },
     tomtomKeySet: opts.config.tomtomKey !== undefined,
     nwsUserAgentSet: opts.config.nwsUserAgent !== undefined,
     bufferMinutes: opts.config.bufferMinutes ?? DEFAULT_BUFFER_MINUTES,
@@ -152,10 +161,21 @@ export function createApp(deps: AppDeps): express.Express {
   api.use('/places', placesRouter({ store, tomtom: deps.tomtom, log: deps.log, now: deps.now, dailyLimit: deps.usage.limit }));
   const weather = weatherService({ nws: deps.nws, store, now: deps.now });
   api.use('/trip', tripRouter({ store, tomtom: deps.tomtom, weather, log: deps.log, now: deps.now, bufferMinutes: deps.bufferMinutes, dailyLimit: deps.usage.limit }));
+  // The day's TomTom count, when it starts again (in Pacific time, named, since
+  // the status belongs to no place), and each source's last result. Calls
+  // nothing outside.
   api.get('/status', (_req, res) => {
+    const t = deps.now();
+    const reset = nextReset(t);
     res.json({
-      tomtom: { keySet: deps.tomtomKeySet, requestsToday: deps.usage.today(deps.now()), dailyLimit: deps.usage.limit },
-      nws: { userAgentSet: deps.nwsUserAgentSet },
+      tomtom: {
+        keySet: deps.tomtomKeySet,
+        requestsToday: deps.usage.today(t),
+        dailyLimit: deps.usage.limit,
+        resetsAt: { at: reset.toISOString(), time: clock(reset, DEFAULT_TIME_ZONE, true), day: dayLabel(reset, DEFAULT_TIME_ZONE), today: sameDay(reset, t, DEFAULT_TIME_ZONE) },
+        last: deps.health.last('tomtom'),
+      },
+      nws: { userAgentSet: deps.nwsUserAgentSet, last: deps.health.last('nws') },
     });
   });
   api.use((_req, res) => {

@@ -494,7 +494,7 @@ describe('the wiring the real server uses (appDeps)', () => {
 
   test("status reports which settings are missing, from the server's settings", async () => {
     const none = await harness({ key: undefined, userAgent: undefined });
-    expect((await none.req({ path: '/api/status' })).body).toEqual({ tomtom: { keySet: false, requestsToday: 0, dailyLimit: 2000 }, nws: { userAgentSet: false } });
+    expect((await none.req({ path: '/api/status' })).body).toMatchObject({ tomtom: { keySet: false, requestsToday: 0, dailyLimit: 2000, last: null }, nws: { userAgentSet: false, last: null } });
     const both = await harness({ userAgent: 'pretrip (x@example.invalid)' });
     const body = (await both.req({ path: '/api/status' })).body;
     expect(body.tomtom.keySet).toBe(true);
