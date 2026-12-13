@@ -5,7 +5,7 @@
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import { FORECAST_CACHE_MS, POINT_FRESH_MS } from '../src/weather.ts';
 import type { FetchLike } from '../src/upstream.ts';
-import { fakeNws, fakeRoutes, json, NOW, nwsPeriod, POINTS_PATH, ROUTE_PATH, seedPlace, start, type Harness, type StartOptions } from './helpers.ts';
+import { ALERTS_PATH, fakeNws, fakeRoutes, json, NOW, nwsPeriod, POINTS_PATH, ROUTE_PATH, seedPlace, start, type Harness, type StartOptions } from './helpers.ts';
 
 const open: Harness[] = [];
 afterEach(async () => {
@@ -33,12 +33,14 @@ async function harness(opts: StartOptions = {}) {
 const trip = (h: Harness, query: string) => h.req({ path: `/api/trip?${query}`, headers: { 'x-pretrip': '1' } });
 const pointCalls = (h: Harness) => h.nwsCalls.filter((u) => POINTS_PATH.test(u.pathname));
 const forecastCalls = (h: Harness) => h.nwsCalls.filter((u) => u.pathname.startsWith('/gridpoints/'));
+// Every NWS call but the alerts, which are kept for 5 minutes instead of 45.
+const weatherCalls = (h: Harness) => h.nwsCalls.filter((u) => !ALERTS_PATH.test(u.pathname));
 const kept = (h: Harness) => h.db.prepare('SELECT name, time_zone AS zone, nws_hourly_url AS url, nws_checked_at AS at FROM places ORDER BY id').all();
 
 // NWS answers points as usual but gives `forecast` for every forecast.
 function nwsWithForecast(forecast: FetchLike): FetchLike {
   const normal = fakeNws();
-  return async (url, init) => (POINTS_PATH.test(url.pathname) ? normal(url, init) : forecast(url, init));
+  return async (url, init) => (POINTS_PATH.test(url.pathname) || ALERTS_PATH.test(url.pathname) ? normal(url, init) : forecast(url, init));
 }
 
 const zoneNote = (name: string) => `${name}'s time zone isn't known yet, so its times are in Pacific time.`;
@@ -53,6 +55,8 @@ describe('which hour each end gets', () => {
     });
     expect(res.body.notes).toEqual([]);
     expect(h.nwsCalls.map((u) => u.href).sort()).toEqual([
+      'https://api.weather.gov/alerts/active?point=47.1,-122.5',
+      'https://api.weather.gov/alerts/active?point=47.6,-122.3',
       'https://api.weather.gov/gridpoints/TST/471,1225/forecast/hourly',
       'https://api.weather.gov/gridpoints/TST/476,1223/forecast/hourly',
       'https://api.weather.gov/points/47.1,-122.5',
@@ -130,19 +134,19 @@ describe('how often NWS is asked', () => {
     ]);
   });
 
-  test('a second check within 45 minutes asks NWS nothing; after that, only the forecasts again', async () => {
+  test('a second check within 45 minutes asks NWS for no point or forecast; after that, only the forecasts again', async () => {
     const clock = movableClock();
     const { h, home, work } = await harness({ clock: clock.now });
     await trip(h, `from=${home}&to=${work}`);
-    expect(h.nwsCalls).toHaveLength(4);
+    expect(weatherCalls(h)).toHaveLength(4);
     clock.advance(FORECAST_CACHE_MS - 1);
     const again = await trip(h, `from=${home}&to=${work}`);
     expect(again.body.sources).toMatchObject({ startWeather: 'cached', endWeather: 'cached' });
-    expect(h.nwsCalls).toHaveLength(4);
+    expect(weatherCalls(h)).toHaveLength(4);
     clock.advance(1);
     const later = await trip(h, `from=${home}&to=${work}`);
     expect(later.body.sources).toMatchObject({ startWeather: 'ok', endWeather: 'ok' });
-    expect(h.nwsCalls).toHaveLength(6);
+    expect(weatherCalls(h)).toHaveLength(6);
     expect(pointCalls(h)).toHaveLength(2);
   });
 
@@ -263,7 +267,7 @@ describe("each place's own time zone", () => {
     const points = fakeNws({ clock: clock.now, zoneOf: (lat) => (lat > 47.3 ? 'America/Denver' : 'America/Los_Angeles') });
     // Hours up to 07:00 UTC only: now is covered, the arrival at 07:12 is not.
     const short = async () => json({ properties: { periods: [4, 5, 6].map((hour) => nwsPeriod(new Date(Date.UTC(2026, 11, 9, hour)))) } });
-    const { h, home, work } = await harness({ clock: clock.now, nws: async (u, i) => (POINTS_PATH.test(u.pathname) ? points(u, i) : short()) });
+    const { h, home, work } = await harness({ clock: clock.now, nws: async (u, i) => (POINTS_PATH.test(u.pathname) || ALERTS_PATH.test(u.pathname) ? points(u, i) : short()) });
     const res = await trip(h, `from=${home}&to=${work}`);
     expect(res.body.weather.start).toMatchObject({ place: 'Home' });
     expect(res.body.notes).toEqual(['No forecast for Work at 12:12 AM MST (Wed, Dec 9).']);
@@ -368,14 +372,17 @@ describe('when NWS fails, the routes still come back', () => {
     expect(res.body.weather).toEqual({ start: null, end: null });
     expect(res.body.sources).toEqual({ arriveByRoute: 'ok', leaveNowRoute: 'ok', startWeather: 'unavailable', endWeather: 'unavailable' });
     expect(res.body.notes).toEqual([
-      'Weather at Home unavailable right now (NWS: HTTP 500).',
-      'Weather at Work unavailable right now (NWS: HTTP 500).',
+      // The weather and the alerts failed the same way: one note for each place.
+      'Weather and alerts at Home unavailable right now (NWS: HTTP 500).',
+      'Weather and alerts at Work unavailable right now (NWS: HTTP 500).',
       zoneNote('Home'),
       zoneNote('Work'),
     ]);
     expect(h.logs).toEqual([
       '[pretrip] Trip "Home" to "Work": weather at "Home" failed (NWS HTTP 500)',
       '[pretrip] Trip "Home" to "Work": weather at "Work" failed (NWS HTTP 500)',
+      '[pretrip] Trip "Home" to "Work": alerts at "Home" failed (NWS HTTP 500)',
+      '[pretrip] Trip "Home" to "Work": alerts at "Work" failed (NWS HTTP 500)',
     ]);
   });
 
@@ -426,13 +433,15 @@ describe('when NWS fails, the routes still come back', () => {
     });
     const res = await trip(h, `from=${home}&to=${work}`);
     expect(res.status).toBe(200);
-    expect(h.nwsCalls.every((u) => u.origin === 'https://api.weather.gov' && POINTS_PATH.test(u.pathname))).toBe(true);
-    expect(h.nwsCalls).toHaveLength(2);
+    expect(h.nwsCalls.every((u) => u.origin === 'https://api.weather.gov')).toBe(true);
+    expect(weatherCalls(h).every((u) => POINTS_PATH.test(u.pathname))).toBe(true);
+    expect(weatherCalls(h)).toHaveLength(2);
     expect(kept(h)).toEqual([
       { name: 'Home', zone: null, url: null, at: null },
       { name: 'Work', zone: null, url: null, at: null },
     ]);
-    expect(res.body.notes).toContain('Weather at Home unavailable right now (NWS: unexpected response).');
+    // Every NWS answer was the same wrong shape, so the weather and the alerts failed alike: one note.
+    expect(res.body.notes).toContain('Weather and alerts at Home unavailable right now (NWS: unexpected response).');
   });
 
   test('NWS never delays the routes past its timeout, even when a new place waits for its zone', async () => {
@@ -477,7 +486,9 @@ describe('what never leaves the server', () => {
       await trip(fine.h, `from=${fine.home}&to=${fine.work}`),
     ];
     const logs = [failing, outside, unset, fine].flatMap((x) => x.h.logs);
-    expect(logs).toHaveLength(6);
+    // Weather and alerts failing at both ends (4 lines), outside NWS's area the weather alone (2), and a missing
+    // User-Agent once per end for the weather (2).
+    expect(logs).toHaveLength(8);
     const everything = [...answers.map((r) => r.text), ...logs].join('\n');
     for (const s of ['47.1', '122.5', '47.6', '122.3', 'gridpoints', 'weather.gov', '/points/', 'TST']) expect(everything).not.toContain(s);
   });
@@ -524,14 +535,14 @@ describe('the wiring the real server uses (appDeps)', () => {
       timeouts.mockRestore();
     }
     expect(res.body.weather.start).toMatchObject({ place: 'Home', temperatureF: 49 });
-    expect(seen).toHaveLength(4);
+    expect(seen).toHaveLength(6);
     for (const s of seen) {
       expect(s.init?.redirect).toBe('error');
       expect(s.init?.signal).toBeInstanceOf(AbortSignal);
       expect(s.init?.headers).toEqual({ 'User-Agent': 'pretrip-tests (nobody@example.invalid)', Accept: 'application/geo+json' });
     }
-    // Four NWS calls and one TomTom route, each given 5 seconds.
-    expect(timeoutCalls).toEqual([[5000], [5000], [5000], [5000], [5000]]);
+    // Six NWS calls (two points, two forecasts, two alerts) and one TomTom route, each given 5 seconds.
+    expect(timeoutCalls).toEqual([[5000], [5000], [5000], [5000], [5000], [5000], [5000]]);
   });
 });
 

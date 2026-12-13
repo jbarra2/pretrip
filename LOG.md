@@ -251,3 +251,37 @@ What I set out to build, what I asked the agent (Claude Code) for, what was deci
 **Dropped:** nothing from the plan.
 
 **Result:** the Must list is done, pending my own check with real places. **Next:** the Should list: TomTom incidents near the route, NWS alerts at both ends, and the OpenAPI spec.
+
+## 2026-12-12: weather alerts at both ends
+
+**Asked the agent for:** the first Should item, NWS weather alerts at both ends, chosen because it uses the same service as the weather and needs no new dependency.
+
+**Built:** the Trip check card now lists any active weather alerts at either end, above the weather, as the plan asked ("with any weather alerts first"): each alert's name as NWS gives it, the places it covers, and when it starts (if it hasn't yet) and ends, such as "Winter Storm Warning at Home and Work, from 10:00 PM until 6:00 AM (Wed, Dec 9)."
+
+**Decided:**
+
+- **One line per event.** The same event at both ends, or an alert and its update at one end, is one line naming every place, the start first. It takes the worst severity, the earliest start and the latest end; if either start or end isn't known, the merged one isn't either.
+- **Worst first,** then the soonest to end, and at most 6 lines; any more are counted ("And 2 more alerts.").
+- **Only what's in effect or coming.** Alerts that have already ended are left out, and so are tests, exercises, drafts and cancellations. An alert's end is the event's end, or the message's expiry when NWS gives no end.
+- **Asked once per point, kept for 5 minutes.** Alerts change faster than forecasts, so they aren't kept for 45 minutes. NWS is told where a place is to 2 decimals, as for the weather, and places that round to the same point share one call. Asking by the place's forecast zone instead would tell NWS less (a zone, not a point), but needed a database change; the same precision as the weather, more often, is enough. (Raised by both security reviews; my call.)
+- **Only the name, severity and times are read.** The rest of an alert (its headline, description, instructions and areas) is never kept, the name is cleaned like any outside text and shown as text, and no alert text is ever logged or stored.
+- **Alerts failing never stop the trip check.** A note says which end's alerts are missing. When the weather and the alerts at a place fail the same way (NWS down), one note says both ("Weather and alerts at Home unavailable right now"), so an outage isn't four notes long, and it keeps the weather note's place, the start first. With no `NWS_USER_AGENT`, the one weather note covers alerts too, and for a place NWS doesn't cover, the weather's note says so and no alerts note is added. (Raised by the first two test reviews.)
+- **An unexpected error can't stop the server.** The alerts are asked before the trip waits for the places' time zones; until they're awaited they count as handled, so a failure in that gap still reaches the error handler instead of ending the process. (Raised by the first security review.)
+- A recorded NWS answer with three real alerts is committed as a test fixture, with NWS's own sender address removed.
+
+**How it was verified:**
+
+- `npm run verify`: the type-check and 654 offline tests, 63 of them new: the client on a recorded NWS answer and every kind of bad answer, which alerts count, merging in both orders and both directions, the 5-minute keeping and the shared point, the times in each place's zone, every failure and its notes, that an unexpected error can't stop the server, and that the alerts are asked before the point lookups.
+- `npm run test:browser`: 113 checks in headless Edge, 7 of them new: the list above the weather, worst first, an alert name holding markup shown as text, an alert with no start or end, six listed and the rest counted, and the list cleared and put away when NWS can't give alerts, with the trip still shown.
+- Deliberate breaks: every one of 75 breaks of a protection made a test fail: 38 at first, then 16, 13 and 8 more for the gaps the test reviews found, each run after the same tests passed on the unbroken code.
+- A live check on 2026-12-12 against the real weather service, with sample places: a real Winter Weather Advisory came through for a mountain pass, from 10:00 PM until 7:00 PM the next day, with no notes; places with none showed none.
+- A walk in a real browser at three widths, light and dark, with two alerts (one with a long name) on the card: no sideways scrolling and no accessibility or contrast failures.
+- Independent reviews:
+  - Round 1: the security review found nothing at High or Medium; its suggestion to keep an early failure from stopping the server was taken, and its question about how NWS is asked is decided above. The test review found that the page was never shown a trip whose alerts had failed (High), and gaps in the merge rules, two-zone times and the list being cleared.
+  - Round 2: the security review again found nothing at High or Medium. The test review found that a status test had gone quiet once alerts joined the NWS calls (Medium), and smaller gaps: the order of the calls, an alert starting exactly now, a place NWS doesn't cover, and the schema's limits.
+  - Round 3, of the tests only, since the security reviews were clean: that two places a little apart could have shared one point's alerts without a test noticing, and that a place NWS doesn't cover had been tested only as the destination (both Medium), and that alerts kept for 5 minutes were never checked for what they gave back.
+  - Each finding now has a test, proven by breaking the code on purpose.
+
+**Dropped:** nothing from the plan.
+
+**Result:** weather alerts at both ends are done and checked live with sample places. **Next:** TomTom incidents near the route.

@@ -177,6 +177,35 @@ function renderWeather(weather) {
 }
 
 /**
+ * One weather alert, in words: its name (from NWS, shown as text), the places
+ * it covers, and when it starts and ends.
+ * @param {any} alert
+ * @returns {string}
+ */
+function alertText(alert) {
+  const places = Array.isArray(alert.places) ? alert.places.join(' and ') : '';
+  let text = `${alert.event} at ${places}`;
+  if (alert.from) text += `, from ${moment(alert.from)}`;
+  if (alert.until) text += `${alert.from ? '' : ','} until ${moment(alert.until)}`;
+  return `${text}.`;
+}
+
+/**
+ * Shows the weather alerts at both ends, worst first, or hides the list when
+ * there are none (or none could be had: a note then says so).
+ * @param {any} alerts
+ */
+function renderAlerts(alerts) {
+  const list = el('trip-alerts-list');
+  list.replaceChildren();
+  const items = Array.isArray(alerts?.items) ? alerts.items : [];
+  for (const alert of items) list.append(make('li', undefined, alertText(alert)));
+  const more = typeof alerts?.more === 'number' ? alerts.more : 0;
+  if (items.length > 0 && more > 0) list.append(make('li', undefined, `And ${more} more ${more === 1 ? 'alert' : 'alerts'}.`));
+  el('trip-alerts').hidden = list.childElementCount === 0;
+}
+
+/**
  * One thing to wear or bring, in words. Only numbers and the saved place's
  * name come from the answer; the rest is fixed text.
  * @param {any} item
@@ -263,6 +292,7 @@ function renderTrip(trip) {
       detail(`Leaving now would arrive about ${moment(trip.now.arrival)}${frost}.`);
     }
   }
+  renderAlerts(trip.alerts);
   renderWeather(trip.weather);
   renderWear(trip.wear);
   for (const text of trip.notes) notes.append(make('p', 'note', text));

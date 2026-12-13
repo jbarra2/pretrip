@@ -106,6 +106,23 @@ export function gridpointOf(lat: number, lon: number): string {
 }
 
 export const POINTS_PATH = /^\/points\/(-?[\d.]+),(-?[\d.]+)$/;
+export const ALERTS_PATH = /^\/alerts\/active$/;
+
+// A made-up NWS alert's properties in the recorded shape: a severe winter
+// storm warning that ends at 6:00 AM on Wed, Dec 9 in Los Angeles.
+export function alertProps(over: Record<string, unknown> = {}) {
+  return {
+    id: 'urn:test:storm',
+    status: 'Actual',
+    messageType: 'Alert',
+    severity: 'Severe',
+    event: 'Winter Storm Warning',
+    onset: null,
+    expires: null,
+    ends: '2026-12-09T06:00:00-08:00',
+    ...over,
+  };
+}
 
 // A made-up NWS. A point answers with its gridpoint and a time zone (Los
 // Angeles unless zoneOf says otherwise). A forecast is a week of hours from
@@ -115,9 +132,15 @@ export const POINTS_PATH = /^\/points\/(-?[\d.]+),(-?[\d.]+)$/;
 // minutes, so a test there that isn't about frost sets its own temperatures.
 // hour() changes any hour, and is
 // given the forecast's address, so it can tell places apart.
-export function fakeNws(opts: { clock?: () => Date; zoneOf?: (lat: number, lon: number) => string; hour?: (start: Date, url: URL) => Record<string, unknown> } = {}): FetchLike {
+export function fakeNws(
+  opts: { clock?: () => Date; zoneOf?: (lat: number, lon: number) => string; hour?: (start: Date, url: URL) => Record<string, unknown>; alerts?: (url: URL) => Record<string, unknown>[] } = {},
+): FetchLike {
   const clock = opts.clock ?? (() => NOW);
   return async (url) => {
+    // Active alerts: none, unless alerts() gives some (each one's properties).
+    if (ALERTS_PATH.test(url.pathname)) {
+      return json({ type: 'FeatureCollection', features: (opts.alerts?.(url) ?? []).map((properties) => ({ type: 'Feature', geometry: null, properties })) });
+    }
     const point = POINTS_PATH.exec(url.pathname);
     if (point) {
       const lat = Number(point[1]);
@@ -172,6 +195,8 @@ export interface StartOptions {
   bufferMinutes?: number;
   geocode?: (address: string) => Promise<unknown>;
   route?: (...args: unknown[]) => Promise<unknown>;
+  // Stands in for the NWS alerts call itself (past the health wrapper).
+  nwsAlerts?: (...args: unknown[]) => Promise<unknown>;
 }
 
 export async function start(opts: StartOptions = {}): Promise<Harness> {
@@ -210,6 +235,7 @@ export async function start(opts: StartOptions = {}): Promise<Harness> {
   });
   if (opts.geocode) deps.tomtom.geocode = opts.geocode as typeof deps.tomtom.geocode;
   if (opts.route) deps.tomtom.route = opts.route as typeof deps.tomtom.route;
+  if (opts.nwsAlerts) deps.nws.alerts = opts.nwsAlerts as typeof deps.nws.alerts;
   const app = createApp(deps);
   const server = await listen(app, 0);
   const port = portOf(server);

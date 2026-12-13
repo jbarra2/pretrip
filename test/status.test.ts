@@ -4,7 +4,7 @@
 
 import { afterEach, describe, expect, test } from 'vitest';
 import type { FetchLike } from '../src/upstream.ts';
-import { fakeNws, fakeRoutes, json, KEY_SPELLINGS, POINTS_PATH, postPlace, seedPlace, start, type Harness, type StartOptions } from './helpers.ts';
+import { ALERTS_PATH, fakeNws, fakeRoutes, json, KEY_SPELLINGS, POINTS_PATH, postPlace, seedPlace, start, type Harness, type StartOptions } from './helpers.ts';
 
 const open: Harness[] = [];
 afterEach(async () => {
@@ -69,8 +69,14 @@ describe("each source's last result", () => {
   test("a failure gives pretrip's short reason, never the answer's text, the key or the contact", async () => {
     // TomTom and NWS answer with errors that quote the key and the contact.
     const loud = async () => json({ error: `bad key ${KEY_SPELLINGS[0]} from ${UA} at https://api.tomtom.com/x?key=${KEY_SPELLINGS[1]}` }, 500);
-    const points = fakeNws();
-    const nws: FetchLike = async (u, i) => (POINTS_PATH.test(u.pathname) ? points(u, i) : loud());
+    const normal = fakeNws();
+    // Points and alerts answer at once; the forecasts fail a little later, so
+    // theirs is the last NWS result, and only the forecasts can set it.
+    const nws: FetchLike = async (u, i) => {
+      if (POINTS_PATH.test(u.pathname) || ALERTS_PATH.test(u.pathname)) return normal(u, i);
+      await new Promise((r) => setTimeout(r, 20));
+      return loud();
+    };
     const { h, home, work } = await harness({ fetch: loud, nws });
     await trip(h, `from=${home}&to=${work}`);
     const body = await status(h);
@@ -83,7 +89,15 @@ describe("each source's last result", () => {
   });
 
   test("NWS's point lookup counts as an NWS result too", async () => {
-    const { h, home, work } = await harness({ nws: async () => json({}, 502) });
+    // Alerts answer at once; the point lookups fail a little later (and so no
+    // forecast is asked), so only the point lookups can set the last result.
+    const normal = fakeNws();
+    const nws: FetchLike = async (u, i) => {
+      if (ALERTS_PATH.test(u.pathname)) return normal(u, i);
+      await new Promise((r) => setTimeout(r, 20));
+      return json({}, 502);
+    };
+    const { h, home, work } = await harness({ nws });
     await trip(h, `from=${home}&to=${work}`);
     expect((await status(h)).nws.last).toEqual({ result: 'unavailable', reason: 'HTTP 502', at: '2026-12-08T19:00:00.000Z' });
   });

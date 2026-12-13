@@ -92,6 +92,46 @@ const HourlyResponse = z.object({
   properties: z.object({ periods: z.array(Period).min(1).max(400) }),
 });
 
+export const ALERTS_MAX_BYTES = 1024 * 1024;
+
+// NWS's severities, worst first.
+export const SEVERITIES = ['Extreme', 'Severe', 'Moderate', 'Minor', 'Unknown'] as const;
+export type Severity = (typeof SEVERITIES)[number];
+const isSeverity = (s: string): s is Severity => (SEVERITIES as readonly string[]).includes(s);
+
+// Only the fields pretrip uses are read; the rest of an alert (its headline,
+// description, instructions and areas) is never kept.
+const AlertsResponse = z.object({
+  features: z
+    .array(
+      z.object({
+        properties: z.object({
+          id: z.string().min(1).max(300),
+          event: z.string().min(1).max(200),
+          severity: z.string().max(40),
+          status: z.string().max(40),
+          messageType: z.string().max(40),
+          onset: DateTime.nullable().optional(),
+          expires: DateTime.nullable().optional(),
+          ends: DateTime.nullable().optional(),
+        }),
+      }),
+    )
+    .max(500),
+});
+
+// One active alert, as pretrip keeps it.
+export interface NwsAlert {
+  id: string;
+  // Its name, such as "Winter Storm Warning", cleaned like any outside text.
+  event: string;
+  severity: Severity;
+  // When it starts, and when the event ends (or the message expires, when NWS
+  // gives no end); either may be unknown.
+  onset: Date | null;
+  until: Date | null;
+}
+
 export interface NwsPoint {
   hourlyUrl: string;
   timeZone: string;
@@ -167,6 +207,23 @@ export function nws(deps: NwsDeps) {
         });
       }
       return hours;
+    },
+
+    // The alerts in effect at a point (sent to 2 decimals, like a point
+    // lookup): actual alerts and updates only, never tests, drafts or cancels.
+    async alerts(lat: number, lon: number): Promise<NwsAlert[]> {
+      // Built as text so the comma stays a comma, as NWS writes it.
+      const url = new URL(`/alerts/active?point=${nwsCoord(lat)},${nwsCoord(lon)}`, NWS_ORIGIN);
+      const parsed = AlertsResponse.safeParse(await call(url, ALERTS_MAX_BYTES, 'failed'));
+      if (!parsed.success) throw invalid();
+      const alerts: NwsAlert[] = [];
+      for (const { properties: p } of parsed.data.features) {
+        if (p.status !== 'Actual' || (p.messageType !== 'Alert' && p.messageType !== 'Update')) continue;
+        const event = text(p.event);
+        if (!event) continue;
+        alerts.push({ id: p.id, event, severity: isSeverity(p.severity) ? p.severity : 'Unknown', onset: p.onset ?? null, until: p.ends ?? p.expires ?? null });
+      }
+      return alerts;
     },
   };
 }

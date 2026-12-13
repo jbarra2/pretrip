@@ -61,6 +61,7 @@ describe('the trip if you leave now', () => {
         start: { place: 'Home', when: 'now', at: '2026-12-08T19:00:00.000Z', time: '11:00 AM', day: 'Tue, Dec 8', today: true, temperatureF: 49, rainChance: 20, windMph: 8, summary: 'Mostly Cloudy' },
         end: { place: 'Work', when: 'arrive', at: '2026-12-08T20:12:00.000Z', time: '12:12 PM', day: 'Tue, Dec 8', today: true, temperatureF: 50, rainChance: 20, windMph: 8, summary: 'Mostly Cloudy' },
       },
+      alerts: { items: [], more: 0 },
       wear: [{ kind: 'jacket', place: 'Home', temperatureF: 49 }],
       sources: { arriveByRoute: null, leaveNowRoute: 'ok', startWeather: 'ok', endWeather: 'ok' },
       notes: [],
@@ -489,13 +490,13 @@ describe('when TomTom is not there', () => {
     const { h, home, work } = await harness({ fetch: down, nws: down });
     const res = await trip(h, `from=${home}&to=${work}&arriveBy=17:30`);
     expect(res.status).toBe(200);
-    expect(res.body).toMatchObject({ from: { name: 'Home' }, to: { name: 'Work' }, arriveBy: { time: '5:30 PM' }, leave: null, now: null, weather: { start: null, end: null }, wear: null });
+    expect(res.body).toMatchObject({ from: { name: 'Home' }, to: { name: 'Work' }, arriveBy: { time: '5:30 PM' }, leave: null, now: null, weather: { start: null, end: null }, alerts: null, wear: null });
     expect(res.body.sources).toEqual({ arriveByRoute: 'unavailable', leaveNowRoute: 'unavailable', startWeather: 'unavailable', endWeather: 'unavailable' });
     expect(res.body.notes).toEqual([
       'Leave-by time unavailable right now (TomTom: HTTP 503).',
       'Traffic unavailable right now (TomTom: HTTP 503).',
-      'Weather at Home unavailable right now (NWS: HTTP 503).',
-      'Weather at Work unavailable right now (NWS: HTTP 503).',
+      'Weather and alerts at Home unavailable right now (NWS: HTTP 503).',
+      'Weather and alerts at Work unavailable right now (NWS: HTTP 503).',
       "Home's time zone isn't known yet, so its times are in Pacific time.",
       "Work's time zone isn't known yet, so its times are in Pacific time.",
     ]);

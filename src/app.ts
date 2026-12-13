@@ -69,7 +69,7 @@ export function appDeps(opts: {
     now,
     health,
     tomtom: { geocode: health.watch('tomtom', tt.geocode), route: health.watch('tomtom', tt.route) },
-    nws: { point: health.watch('nws', weather.point), hourly: health.watch('nws', weather.hourly) },
+    nws: { point: health.watch('nws', weather.point), hourly: health.watch('nws', weather.hourly), alerts: health.watch('nws', weather.alerts) },
     tomtomKeySet: opts.config.tomtomKey !== undefined,
     nwsUserAgentSet: opts.config.nwsUserAgent !== undefined,
     bufferMinutes: opts.config.bufferMinutes ?? DEFAULT_BUFFER_MINUTES,

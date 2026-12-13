@@ -25,7 +25,8 @@ import type { PlacePoint, PlaceStore } from './places.ts';
 import { clock, DEFAULT_TIME_ZONE, dayLabel, nextAt, rfc3339, sameDay } from './time.ts';
 import { TomTomError, type Route, type TomTom } from './tomtom.ts';
 import { resetLabel } from './usage.ts';
-import type { ForecastResult, PointResult, WeatherService } from './weather.ts';
+import { mergeAlerts, type AlertsAtPlace } from './alerts.ts';
+import type { AlertsResult, ForecastResult, PointResult, WeatherService } from './weather.ts';
 import { frostMinutes, wearOrBring } from './wear.ts';
 
 export const ROUTE_CACHE_MS = 3 * 60_000;
@@ -124,6 +125,13 @@ export function tripRouter(deps: {
     }
 
     const t = now();
+    // Weather alerts need no point lookup: ask for them at once. They are
+    // awaited below; until then they're marked handled, so an unexpected
+    // failure while the zones are looked up can't stop the server as an
+    // unhandled rejection (it still reaches the error handler when awaited).
+    const fromAlerts = weather.alerts(from);
+    const toAlerts = weather.alerts(to);
+    for (const p of [fromAlerts, toAlerts]) p.catch(() => {});
     // Each place's NWS point gives its forecast and its time zone. The check
     // waits for both before asking TomTom, since the arrive-by time is in the
     // destination's zone. A point kept in the database answers at once.
@@ -155,7 +163,7 @@ export function tripRouter(deps: {
     const leavingNow = attempt(cached(`${ends}@now`, () => tomtom.route(from, to)));
     const fromWeather = fromPoint.then((p) => weather.forecast(p));
     const toWeather = toPoint.then((p) => weather.forecast(p));
-    const [arr, cur, fromForecast, toForecast] = await Promise.all([arriving, leavingNow, fromWeather, toWeather]);
+    const [arr, cur, fromForecast, toForecast, fromAlertsResult, toAlertsResult] = await Promise.all([arriving, leavingNow, fromWeather, toWeather, fromAlerts, toAlerts]);
 
     const notes = new Set<string>();
     const fail = (g: Got | undefined, what: string, which: string) => {
@@ -246,6 +254,52 @@ export function tripRouter(deps: {
     const start = conditions(from, fromZone, fromForecast, lb?.kind === 'leave-by' ? lb.leaveBy : t, lb?.kind === 'leave-by' ? 'leave' : 'now');
     const end = conditions(to, toZone, toForecast, arrival ?? t, arrival ? 'arrive' : 'now');
 
+    // Weather alerts at both ends, as one list; null when neither end's could
+    // be had. An alert's text is never logged.
+    const alertEnds: [PlacePoint, string, AlertsResult, ForecastResult][] = [
+      [from, fromZone, fromAlertsResult, fromForecast],
+      [to, toZone, toAlertsResult, toForecast],
+    ];
+    const gotAlerts: AlertsAtPlace[] = [];
+    for (const [place, zone, r, forecast] of alertEnds) {
+      if (r.ok) {
+        gotAlerts.push({ place: place.name, zone, alerts: r.alerts });
+        continue;
+      }
+      // A missing NWS_USER_AGENT is already noted and logged for the weather.
+      if (r.error.reason === 'no-user-agent') {
+        notes.add(weatherNote(r.error, place.name));
+        continue;
+      }
+      // NWS doesn't cover the place: the weather's note already says so.
+      if (!forecast.ok && forecast.error.reason === 'outside-coverage') continue;
+      // When the weather there failed the same way, one note says both, in
+      // the weather note's place.
+      const weatherFailed = `Weather at ${place.name} unavailable right now (NWS: ${r.error.message}).`;
+      if (notes.has(weatherFailed)) {
+        const kept = [...notes].map((n) => (n === weatherFailed ? `Weather and alerts at ${place.name} unavailable right now (NWS: ${r.error.message}).` : n));
+        notes.clear();
+        for (const n of kept) notes.add(n);
+      } else {
+        notes.add(`Weather alerts at ${place.name} unavailable right now (NWS: ${r.error.message}).`);
+      }
+      log(`Trip "${from.name}" to "${to.name}": alerts at "${place.name}" failed (NWS ${r.error.message})`);
+    }
+    const merged = gotAlerts.length > 0 ? mergeAlerts(gotAlerts, t) : null;
+    const alerts =
+      merged === null
+        ? null
+        : {
+            items: merged.items.map((a) => ({
+              event: a.event,
+              severity: a.severity,
+              places: a.places,
+              from: a.onset !== null && a.onset.getTime() > t.getTime() ? at(a.onset, a.zone) : null,
+              until: a.until !== null ? at(a.until, a.zone) : null,
+            })),
+            more: merged.more,
+          };
+
     for (const [place, known] of [
       [from, fromKnown],
       [to, toKnown],
@@ -262,6 +316,7 @@ export function tripRouter(deps: {
       leave,
       now: nowTrip,
       weather: { start: start.weather, end: end.weather },
+      alerts,
       wear: wearOrBring(start.weather, end.weather, frost),
       sources: { arriveByRoute: arr ? status(arr) : null, leaveNowRoute: status(cur), startWeather: start.status, endWeather: end.status },
       notes: [...notes],

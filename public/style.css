@@ -230,10 +230,26 @@ button:disabled {
   margin-bottom: 0.25rem;
 }
 
+.alerts h3,
 .weather h3,
 .wear h3 {
   margin: 0 0 0.5rem;
   font-size: 1rem;
+}
+
+.alerts-list {
+  list-style: none;
+  margin: 0 0 0.75rem;
+  padding: 0;
+}
+
+.alerts-list li {
+  margin: 0 0 0.5rem;
+  padding: 0.5rem 0.75rem;
+  border-radius: 8px;
+  background: var(--note-bg);
+  color: var(--note-text);
+  overflow-wrap: anywhere;
 }
 
 .wear-list li {

@@ -17,7 +17,7 @@ import { openDb } from '../../src/db.ts';
 import { placeStore } from '../../src/places.ts';
 import { consoleLog } from '../../src/log.ts';
 import type { FetchLike } from '../../src/upstream.ts';
-import { fakeNws, fakeRoutes, NOW } from '../helpers.ts';
+import { alertProps, fakeNws, fakeRoutes, NOW } from '../helpers.ts';
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -81,8 +81,14 @@ const fakeTomTom: FetchLike = async (url, init) => {
 // so a step that changes the mode moves the clock on first.
 let weatherMode: 'normal' | 'markup' | 'no-rain' | 'fail' | 'freezing' | 'mild' | 'stormy' | 'rain-only' | 'freezing-now' | 'freezing-later' = 'normal';
 const rain60 = { probabilityOfPrecipitation: { unitCode: 'wmoUnit:percent', value: 60 } };
+// The active alerts the made-up NWS gives every point; a step sets them, and
+// alerts are kept for 5 minutes, so it does so on a fresh clock or server.
+let alertsNow: Record<string, unknown>[] = [];
+// When set, every alerts request fails.
+let alertsDown = false;
 const forecasts = fakeNws({
   clock,
+  alerts: () => alertsNow,
   hour: (start) => {
     const thisHour = Math.floor(clockMs / 3600_000) * 3600_000;
     if (weatherMode === 'freezing-now') return { temperature: start.getTime() === thisHour ? 20 : 40 };
@@ -97,6 +103,7 @@ const forecasts = fakeNws({
   },
 });
 const fakeWeather: FetchLike = async (url, init) => {
+  if (alertsDown && url.pathname.startsWith('/alerts/')) return new Response('{}', { status: 500, headers: { 'content-type': 'application/json' } });
   if (weatherMode === 'fail' && url.pathname.startsWith('/gridpoints/')) return new Response('{}', { status: 500, headers: { 'content-type': 'application/json' } });
   return forecasts(url, init);
 };
@@ -429,8 +436,21 @@ try {
   // A forecast with no rain chance says nothing about rain.
   weatherMode = 'no-rain';
   clockMs += 45 * 60_000;
+  // Alerts too, on this fresh clock: shown first, as text, naming both places.
+  // Given the milder one first, so the list has to sort them.
+  alertsNow = [alertProps({ id: 'flood', event: 'Flood Watch <b>x</b>', severity: 'Moderate', onset: '2026-12-08T22:00:00-08:00', ends: '2026-12-09T04:00:00-08:00' }), alertProps(), alertProps({ id: 'fog', event: 'Dense Fog Advisory', severity: 'Minor', onset: null, ends: null, expires: null })];
   await checkTrip('', 'Home', 'Zoo &amp Co');
   check(await waitFor("document.querySelector('.wx-text')?.textContent === '52\u00b0F, Mostly Cloudy. Wind 8 mph.'"), 'with no rain chance, the weather gives the wind alone');
+  const alertsList = "[...document.querySelectorAll('#trip-alerts-list li')].map((li) => li.textContent).join(' | ')";
+  check(
+    await waitFor(`${alertsList} === 'Winter Storm Warning at Home and Zoo &amp Co, until 6:00 AM (Wed, Dec 9). | Flood Watch <b>x</b> at Home and Zoo &amp Co, from 10:00 PM until 4:00 AM (Wed, Dec 9). | Dense Fog Advisory at Home and Zoo &amp Co.'`),
+    'weather alerts are listed worst first, naming both places, with when each starts and ends',
+  );
+  check(
+    await evaluate("!document.getElementById('trip-alerts').hidden && document.getElementById('alerts-heading').textContent === 'Weather alerts' && document.getElementById('trip-alerts').nextElementSibling.id === 'trip-weather' && document.querySelector('#trip-alerts-list b') === null"),
+    'the alerts come before the weather, under their heading, and an alert name holding markup stays text',
+  );
+  alertsNow = [];
 
   // Freezing where you start: 10 minutes to clear the windshield, in every
   // time that includes them. The clock is now 2:45 PM.
@@ -505,10 +525,17 @@ try {
   // A 15 minute buffer with frost: every time names the 10 frost minutes and
   // the 15 minute buffer apart. Still 6:30 PM; every hour freezing.
   weatherMode = 'freezing';
+  // Seven alerts on this server: six are listed, and the last line counts the rest.
+  alertsNow = ['Blizzard Warning', 'Winter Storm Warning', 'Wind Advisory', 'Flood Watch', 'Frost Advisory', 'Dense Fog Advisory', 'Special Weather Statement'].map((event, i) => alertProps({ id: `a${i}`, event }));
   await send('Page.navigate', { url: `http://127.0.0.1:${portOf(buffered)}/` });
   await waitFor("document.readyState === 'complete' && document.querySelectorAll('#trip-from option').length > 1");
   await checkTrip('', 'North', 'South');
   check(await waitFor(`${headline} === '1 hr 12 min to South, plus 10 min to clear frost. Leave now to arrive about 7:52 PM.'`), 'with a 15 minute buffer, the headline counts the 10 frost minutes');
+  check(
+    await evaluate("document.querySelectorAll('#trip-alerts-list li').length === 7 && document.querySelector('#trip-alerts-list li:last-child').textContent === 'And 1 more alert.'"),
+    'more than six alerts: six are listed and the rest are counted',
+  );
+  alertsNow = [];
   await checkTrip('22:30', 'North', 'South');
   check(await waitFor(`${headline} === 'Leave by 8:30 PM'`), 'with a 15 minute buffer, frost still takes 10 minutes off the leave-by time');
   check(
@@ -518,6 +545,26 @@ try {
   await checkTrip('19:30', 'North', 'South');
   check(await waitFor(`${headline} === "Leave now. You'll arrive about 22 min late, at 7:52 PM."`), 'late with a 15 minute buffer, the arrival counts the 10 frost minutes');
   check(await evaluate(`${details}.includes('That arrival counts 10 min to clear frost first.')`), 'and the details name the 10 frost minutes, not the buffer');
+
+  // Alerts down at both ends (6 minutes on, past the 5 the alerts are kept):
+  // the trip still shows, the list from before is cleared and put away, and
+  // the notes say which alerts are missing.
+  alertsDown = true;
+  clockMs += 6 * 60_000;
+  await checkTrip('', 'North', 'South');
+  check(await waitFor(`${headline}.startsWith('1 hr 12 min to South')`), 'with alerts down at both ends, the trip is still shown');
+  check(await evaluate("document.getElementById('trip-alerts').hidden && document.getElementById('trip-alerts-list').childElementCount === 0"), 'and the alerts list from before is cleared and put away');
+  check(
+    await evaluate(`${tripNotes} === 'Weather alerts at North unavailable right now (NWS: HTTP 500). | Weather alerts at South unavailable right now (NWS: HTTP 500).'`),
+    'a note says which alerts are missing',
+  );
+  alertsDown = false;
+  // Eight alerts, 6 minutes on again: six listed, the rest counted in the plural.
+  alertsNow = ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H'].map((x, i) => alertProps({ id: `b${i}`, event: `Test Alert ${x}` }));
+  clockMs += 6 * 60_000;
+  await checkTrip('', 'North', 'South');
+  check(await waitFor("document.querySelector('#trip-alerts-list li:last-child')?.textContent === 'And 2 more alerts.'"), 'more than one left over is counted in the plural');
+  alertsNow = [];
 
   // The daily limit, on a server with the real limit of 2,000. Each case sets
   // the clock itself and opens the page afresh.
