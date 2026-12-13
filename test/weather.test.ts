@@ -88,7 +88,7 @@ describe('which hour each end gets', () => {
     const routes = fakeRoutes();
     const { h, home, work } = await harness({ fetch: async (u, i) => (u.searchParams.has('arriveAt') ? routes(u, i) : json({}, 500)) });
     const res = await trip(h, `from=${home}&to=${work}&arriveBy=12:00`);
-    expect(res.body.leave).toEqual({ kind: 'leave-now', arrival: null, lateMinutes: null, spareMinutes: null });
+    expect(res.body.leave).toEqual({ kind: 'leave-now', arrival: null, lateMinutes: null, spareMinutes: null, extraMinutes: 0 });
     expect(res.body.weather.start).toMatchObject({ when: 'now', at: '2026-12-08T19:00:00.000Z' });
     expect(res.body.weather.end).toMatchObject({ when: 'arrive', at: '2026-12-08T20:00:00.000Z', time: '12:00 PM', temperatureF: 50 });
   });
@@ -239,6 +239,7 @@ describe("each place's own time zone", () => {
       arrival: { at: '2026-12-08T20:12:00.000Z', time: '12:12 PM PST', day: 'Tue, Dec 8', today: true },
       lateMinutes: 12,
       spareMinutes: 0,
+      extraMinutes: 0,
     });
     expect(res.body.weather.start).toMatchObject({ when: 'now', time: '12:00 PM MST' });
     expect(res.body.weather.end).toMatchObject({ when: 'arrive', time: '12:12 PM PST' });

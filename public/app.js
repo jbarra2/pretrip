@@ -177,6 +177,47 @@ function renderWeather(weather) {
 }
 
 /**
+ * One thing to wear or bring, in words. Only numbers and the saved place's
+ * name come from the answer; the rest is fixed text.
+ * @param {any} item
+ * @returns {string | undefined}
+ */
+function wearText(item) {
+  switch (item?.kind) {
+    case 'frost':
+      return `Frost: allow ${item.minutes} min to clear the windshield before you drive.`;
+    case 'wind':
+      return `Wind warning: ${item.windMph} mph at ${item.place}.`;
+    case 'rain':
+      return `Rain jacket or umbrella: ${item.rainChance}% chance of rain at ${item.place}.`;
+    case 'jacket':
+      return `Jacket: ${item.temperatureF}\u00b0F at ${item.place}.`;
+    case 'water':
+      return `Bring water: ${item.temperatureF}\u00b0F at ${item.place}.`;
+    default:
+      return undefined;
+  }
+}
+
+/**
+ * Shows what to wear or bring, or hides the list when there's no weather to
+ * go on.
+ * @param {any} wear
+ */
+function renderWear(wear) {
+  const list = el('trip-wear-list');
+  list.replaceChildren();
+  if (Array.isArray(wear)) {
+    for (const item of wear) {
+      const text = wearText(item);
+      if (text) list.append(make('li', undefined, text));
+    }
+    if (list.childElementCount === 0) list.append(make('li', undefined, 'Nothing extra to wear or bring.'));
+  }
+  el('trip-wear').hidden = !Array.isArray(wear);
+}
+
+/**
  * Shows a trip answer. Every piece of text is set with textContent.
  * @param {any} trip
  */
@@ -197,14 +238,19 @@ function renderTrip(trip) {
     else if (leave.lateMinutes > 0) headline = `Leave now. You'll arrive about ${leave.lateMinutes} min late, at ${leave.arrival.time}.`;
     else headline = `Leave now. You'll arrive about ${leave.arrival.time}, with ${leave.spareMinutes} min to spare.`;
   } else if (trip.now) {
-    headline = `${duration(trip.now.travelMinutes)} to ${trip.to.name}. Leave now to arrive about ${moment(trip.now.arrival)}.`;
+    const frost = trip.now.extraMinutes > 0 ? `, plus ${trip.now.extraMinutes} min to clear frost` : '';
+    headline = `${duration(trip.now.travelMinutes)} to ${trip.to.name}${frost}. Leave now to arrive about ${moment(trip.now.arrival)}.`;
   }
   el('trip-headline').textContent = headline;
 
   if (trip.arriveBy) {
     detail(`Arrive at ${trip.to.name} by ${moment(trip.arriveBy)}.`);
     if (leave?.kind === 'leave-by') {
-      detail(`Expected drive then: ${duration(leave.travelMinutes)}. Includes your ${trip.bufferMinutes} min buffer.`);
+      detail(`Expected drive then: ${duration(leave.travelMinutes)}.`);
+      const frost = leave.extraMinutes > 0 ? ` and ${leave.extraMinutes} min to clear frost` : '';
+      detail(`The leave-by time includes your ${trip.bufferMinutes} min buffer${frost}.`);
+    } else if (leave?.kind === 'leave-now' && leave.arrival && leave.extraMinutes > 0) {
+      detail(`That arrival counts ${leave.extraMinutes} min to clear frost first.`);
     }
   }
   if (trip.now) {
@@ -212,9 +258,13 @@ function renderTrip(trip) {
     if (trip.now.trafficMinutes !== null) {
       detail(trip.now.trafficMinutes > 0 ? `Traffic is adding ${duration(trip.now.trafficMinutes)}.` : 'No traffic delay right now.');
     }
-    if (trip.arriveBy && leave?.kind === 'leave-by') detail(`Leaving now would arrive about ${moment(trip.now.arrival)}.`);
+    if (trip.arriveBy && leave?.kind === 'leave-by') {
+      const frost = trip.now.extraMinutes > 0 ? `, after ${trip.now.extraMinutes} min clearing frost` : '';
+      detail(`Leaving now would arrive about ${moment(trip.now.arrival)}${frost}.`);
+    }
   }
   renderWeather(trip.weather);
+  renderWear(trip.wear);
   for (const text of trip.notes) notes.append(make('p', 'note', text));
   el('trip-result').hidden = false;
 }

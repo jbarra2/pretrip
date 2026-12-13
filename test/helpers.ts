@@ -110,7 +110,10 @@ export const POINTS_PATH = /^\/points\/(-?[\d.]+),(-?[\d.]+)$/;
 // A made-up NWS. A point answers with its gridpoint and a time zone (Los
 // Angeles unless zoneOf says otherwise). A forecast is a week of hours from
 // two hours before clock(); each hour's temperature is 30 plus its UTC hour,
-// so a test can tell which hour was picked. hour() changes any hour, and is
+// so a test can tell which hour was picked. That makes 00:00 to 02:59 UTC
+// (4 to 7 PM in Los Angeles) 32 degrees F or colder: leaving then gets frost
+// minutes, so a test there that isn't about frost sets its own temperatures.
+// hour() changes any hour, and is
 // given the forecast's address, so it can tell places apart.
 export function fakeNws(opts: { clock?: () => Date; zoneOf?: (lat: number, lon: number) => string; hour?: (start: Date, url: URL) => Record<string, unknown> } = {}): FetchLike {
   const clock = opts.clock ?? (() => NOW);

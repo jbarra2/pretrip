@@ -14,6 +14,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { appDeps, createApp, listen, portOf } from '../../src/app.ts';
 import { openDb } from '../../src/db.ts';
+import { placeStore } from '../../src/places.ts';
 import { consoleLog } from '../../src/log.ts';
 import type { FetchLike } from '../../src/upstream.ts';
 import { fakeNws, fakeRoutes, NOW } from '../helpers.ts';
@@ -71,14 +72,27 @@ const fakeTomTom: FetchLike = async (url, init) => {
 
 // The tests' made-up NWS: each hour is 30 degrees plus its UTC hour, "Mostly
 // Cloudy", 20% chance of rain, wind 8 mph. weatherMode makes every forecast
-// hold markup and a script, leave out the rain chance, or fail. Forecasts are kept for 45 minutes, so a
-// step that changes the mode moves the clock on first.
-let weatherMode: 'normal' | 'markup' | 'no-rain' | 'fail' = 'normal';
+// hold markup and a script, leave out the rain chance, fail, be 20 degrees
+// (frost), be 60 degrees (nothing to wear or bring), be 90 degrees with a 60%
+// chance of rain and 20 to 30 mph wind (stormy), be 60 degrees with a 60%
+// chance of rain (rain only), or be 20 degrees only in the hour that holds
+// the server's clock and 40 otherwise (freezing now), or the other way round
+// from the next hour on (freezing later). Forecasts are kept for 45 minutes,
+// so a step that changes the mode moves the clock on first.
+let weatherMode: 'normal' | 'markup' | 'no-rain' | 'fail' | 'freezing' | 'mild' | 'stormy' | 'rain-only' | 'freezing-now' | 'freezing-later' = 'normal';
+const rain60 = { probabilityOfPrecipitation: { unitCode: 'wmoUnit:percent', value: 60 } };
 const forecasts = fakeNws({
   clock,
-  hour: () => {
+  hour: (start) => {
+    const thisHour = Math.floor(clockMs / 3600_000) * 3600_000;
+    if (weatherMode === 'freezing-now') return { temperature: start.getTime() === thisHour ? 20 : 40 };
+    if (weatherMode === 'freezing-later') return { temperature: start.getTime() > thisHour ? 20 : 40 };
     if (weatherMode === 'markup') return { shortForecast: '<img src=x id=wxpwn onerror="window.__wxpwned=1">Sunny' };
     if (weatherMode === 'no-rain') return { probabilityOfPrecipitation: { unitCode: 'wmoUnit:percent', value: null } };
+    if (weatherMode === 'freezing') return { temperature: 20 };
+    if (weatherMode === 'mild') return { temperature: 60 };
+    if (weatherMode === 'stormy') return { temperature: 90, windSpeed: '20 to 30 mph', ...rain60 };
+    if (weatherMode === 'rain-only') return { temperature: 60, ...rain60 };
     return {};
   },
 });
@@ -103,6 +117,16 @@ const pageUrl = `http://127.0.0.1:${portOf(server)}/`;
 // A second server with neither setting, for the notes that say so.
 const bareDb = openDb(':memory:');
 const bare = await listen(createApp(appDeps({ config: { tomtomKey: undefined, nwsUserAgent: undefined }, db: bareDb, log: () => {}, now: clock })), 0);
+// A third server with a 15 minute buffer, so the frost minutes (10) and the
+// buffer can't be mistaken for each other on the page. Two made-up places.
+const bufferDb = openDb(':memory:');
+for (const [name, lat] of [['North', 47.01], ['South', 47.02]] as const) {
+  placeStore(bufferDb).add({ name, address: `${name} Rd, Exampleville`, matchedAddress: `${name} Rd, Exampleville, WA 98000 (test)`, lat, lon: -122.9 }, NOW);
+}
+const buffered = await listen(
+  createApp(appDeps({ config: { tomtomKey: 'BROWSER-TEST-KEY', nwsUserAgent: 'pretrip-browser-test (nobody@example.invalid)', bufferMinutes: 15 }, db: bufferDb, log: () => {}, fetch: fakeTomTom, nwsFetch: fakeWeather, now: clock })),
+  0,
+);
 const profile = path.join(work, 'profile');
 const browser = spawn(findBrowser(), ['--headless=new', '--remote-debugging-port=0', `--user-data-dir=${profile}`, '--no-first-run', '--disable-extensions', 'about:blank'], { stdio: 'ignore' });
 
@@ -212,6 +236,8 @@ try {
   const tripNotes = "[...document.querySelectorAll('#trip-notes p')].map(e => e.textContent).join(' | ')";
   const weather = "[...document.querySelectorAll('#trip-weather-list li')].map(li => [...li.children].map(c => c.textContent).join(' / ')).join(' | ')";
   const conditions = (temp: number) => `${temp}\u00b0F, Mostly Cloudy. 20% chance of rain, wind 8 mph.`;
+  const wearList = "[...document.querySelectorAll('#trip-wear-list li')].map(li => li.textContent).join(' | ')";
+  const details = "document.getElementById('trip-details').textContent";
   const weatherIs = (...ends: [string, number][]) => waitFor(`${weather} === ${JSON.stringify(ends.map(([where, temp]) => `${where} / ${conditions(temp)}`).join(' | '))}`);
   const pick = (id: string, name: string) =>
     `document.getElementById('${id}').value = [...document.getElementById('${id}').options].find(o => o.textContent === ${JSON.stringify(name)}).value;`;
@@ -231,14 +257,23 @@ try {
   check(await evaluate("document.getElementById('trip-details').textContent.includes('Traffic is adding 12 min.')"), 'it says what traffic adds');
   check(await weatherIs(['Home now', 49], ['Work, when you arrive at 12:12 PM', 50]), 'leaving now, it shows the weather at the start now and at the destination on arrival');
   check(await evaluate("!document.getElementById('trip-weather').hidden && document.getElementById('weather-heading').textContent === 'Weather'"), 'the weather list has its heading');
+  check(await evaluate(`${wearList} === 'Jacket: 49\u00b0F at Home.'`), 'below 50 degrees at the start, it says to wear a jacket, naming the place');
+  check(await evaluate("!document.getElementById('trip-wear').hidden && document.getElementById('wear-heading').textContent === 'Wear or bring'"), 'the wear-or-bring list has its heading');
   await checkTrip('17:30');
   check(await waitFor(`${headline} === 'Leave by 3:45 PM'`), 'with an arrive-by time, it shows when to leave');
-  check(await evaluate("document.getElementById('trip-details').textContent.includes('Includes your 10 min buffer.')"), 'it names the buffer');
+  check(await evaluate(`${details}.includes('Expected drive then: 1 hr 35 min.') && ${details}.includes('The leave-by time includes your 10 min buffer.')`), 'it names the buffer as part of the leave-by time');
   check(await weatherIs(['Home, when you leave at 3:45 PM', 53], ['Work, when you arrive at 5:30 PM', 31]), 'with an arrive-by time, the weather is for when you leave and when you arrive');
+  check(await evaluate(`${wearList} === 'Jacket: 31\u00b0F at Work.'`), 'the destination counts for a jacket too, and freezing there is not frost');
+  check(
+    await evaluate(`${details}.includes('Leaving now would arrive about 12:12 PM.') && !${details}.includes('frost')`),
+    'with no frost, the leave-by details and the leaving-now arrival never mention it',
+  );
   await checkTrip('12:00');
   check(await waitFor(`${headline} === "Leave now. You'll arrive about 12 min late, at 12:12 PM."`), 'past the leave-by time, it says leave now and how late');
+  check(await evaluate(`!${details}.includes('frost')`), 'late with no frost, the details never mention it');
   await checkTrip('12:30');
   check(await waitFor(`${headline} === "Leave now. You'll arrive about 12:12 PM, with 18 min to spare."`), 'past the leave-by time but on time, it says how many minutes are spare');
+  check(await evaluate(`!${details}.includes('frost')`), 'on time with no frost, the details never mention it');
   await checkTrip('08:30');
   check(await waitFor(`${headline} === 'Leave by 6:45 AM (Wed, Dec 9)'`), 'a leave-by time on another day names the day');
   check(await weatherIs(['Home, when you leave at 6:45 AM (Wed, Dec 9)', 44], ['Work, when you arrive at 8:30 AM (Wed, Dec 9)', 46]), "the weather's times name another day too");
@@ -333,6 +368,7 @@ try {
   await checkTrip('', 'Home', 'Zoo &amp Co');
   check(await waitFor(`${headline} === '1 hr 12 min to Zoo &amp Co. Leave now to arrive about 1:42 PM.'`), 'with the weather failing, the trip is still shown');
   check(await evaluate("document.getElementById('trip-weather').hidden && document.getElementById('trip-weather-list').childElementCount === 0"), 'with no weather, the weather list is put away');
+  check(await evaluate("document.getElementById('trip-wear').hidden && document.getElementById('trip-wear-list').childElementCount === 0"), 'with no weather, the wear-or-bring list is put away too');
   check(
     await evaluate(`${tripNotes} === 'Weather at Home unavailable right now (NWS: HTTP 500). | Weather at Zoo &amp Co unavailable right now (NWS: HTTP 500).'`),
     'the missing weather is explained in a note for each end',
@@ -348,6 +384,93 @@ try {
   await checkTrip('', 'Home', 'Zoo &amp Co');
   check(await waitFor("document.querySelector('.wx-text')?.textContent === '52\u00b0F, Mostly Cloudy. Wind 8 mph.'"), 'with no rain chance, the weather gives the wind alone');
 
+  // Freezing where you start: 10 minutes to clear the windshield, in every
+  // time that includes them. The clock is now 2:45 PM.
+  weatherMode = 'freezing';
+  clockMs += 45 * 60_000;
+  await checkTrip('', 'Zoo &amp Co', 'Home');
+  check(await waitFor(`${headline} === '1 hr 12 min to Home, plus 10 min to clear frost. Leave now to arrive about 4:07 PM.'`), 'leaving now in frost, the headline counts the minutes to clear it');
+  check(
+    await evaluate(`${wearList} === 'Frost: allow 10 min to clear the windshield before you drive. | Jacket: 20\u00b0F at Zoo &amp Co.'`),
+    'frost comes first in the wear-or-bring list, then the jacket, naming the place as typed',
+  );
+  await checkTrip('18:30', 'Home', 'Zoo &amp Co');
+  check(await waitFor(`${headline} === 'Leave by 4:35 PM'`), 'frost moves the leave-by time 10 minutes earlier');
+  check(await evaluate(`${details}.includes('The leave-by time includes your 10 min buffer and 10 min to clear frost.')`), 'the details say the leave-by time includes the frost minutes');
+  check(await evaluate(`${details}.includes('Leaving now would arrive about 4:07 PM, after 10 min clearing frost.')`), 'the leaving-now arrival says it counts frost too');
+  await checkTrip('15:30', 'Home', 'Zoo &amp Co');
+  check(await waitFor(`${headline} === "Leave now. You'll arrive about 37 min late, at 4:07 PM."`), 'late in frost, the arrival counts the minutes to clear it');
+  check(await evaluate(`${details}.includes('That arrival counts 10 min to clear frost first.')`), 'and the details say so');
+  // Late in frost with no route leaving now, there's no arrival to count it in.
+  failRoutes = 'leave-now';
+  await checkTrip('15:30', 'Aardvark', 'Home');
+  check(await waitFor(`${headline} === 'Leave now. Your leave-by time has passed.'`), 'late in frost with no route leaving now, it still says leave now');
+  check(await evaluate(`!${details}.includes('frost') && ${wearList}.startsWith('Frost: ')`), 'no time mentions frost when there is no arrival, but the list still does');
+  failRoutes = 'none';
+
+  // Mild at both ends: nothing to wear or bring, and the list says so.
+  weatherMode = 'mild';
+  clockMs += 45 * 60_000;
+  await checkTrip('', 'Home', 'Zoo &amp Co');
+  check(await waitFor(`${wearList} === 'Nothing extra to wear or bring.' && !document.getElementById('trip-wear').hidden`), 'with mild weather, the list is shown and says there is nothing extra');
+  check(await evaluate(`!${headline}.includes('frost') && !${details}.includes('frost')`), 'leaving now with no frost, no time mentions it');
+  await checkTrip('18:30', 'Home', 'Zoo &amp Co');
+  check(await waitFor(`${headline} === 'Leave by 4:45 PM'`), 'with no frost, the leave-by time has only the buffer');
+  check(await evaluate(`${details}.includes('The leave-by time includes your 10 min buffer.') && !${details}.includes('frost')`), 'with an arrive-by time and no frost, no time mentions it');
+
+  // Hot, wet and windy at both ends: wind, rain and water, each naming where
+  // you start, and nothing else.
+  weatherMode = 'stormy';
+  clockMs += 45 * 60_000;
+  await checkTrip('', 'Home', 'Zoo &amp Co');
+  check(
+    await waitFor(`${wearList} === 'Wind warning: 30 mph at Home. | Rain jacket or umbrella: 60% chance of rain at Home. | Bring water: 90\\u00b0F at Home.'`),
+    'wind, rain and heat each get their line, in order, with the top of the wind range',
+  );
+  // Rain alone: one line, and never "nothing extra".
+  weatherMode = 'rain-only';
+  clockMs += 45 * 60_000;
+  await checkTrip('', 'Zoo &amp Co', 'Home');
+  check(await waitFor(`${wearList} === 'Rain jacket or umbrella: 60% chance of rain at Zoo &amp Co.'`), 'rain alone is one line, and the list does not say nothing extra');
+
+  // Freezing now but not when you'd leave (5:45 PM, leaving by 6:45): only
+  // the leaving-now arrival counts frost.
+  weatherMode = 'freezing-now';
+  clockMs += 45 * 60_000;
+  await checkTrip('20:30', 'Home', 'Zoo &amp Co');
+  check(await waitFor(`${headline} === 'Leave by 6:45 PM'`), 'freezing only now, the leave-by time has only the buffer');
+  check(
+    await evaluate(`${details}.includes('The leave-by time includes your 10 min buffer.') && ${details}.includes('Leaving now would arrive about 7:07 PM, after 10 min clearing frost.')`),
+    'freezing only now, only the leaving-now arrival mentions frost',
+  );
+  // Freezing when you'd leave but not now (6:30 PM, leaving by 7:35): only
+  // the leave-by time counts frost.
+  weatherMode = 'freezing-later';
+  clockMs += 45 * 60_000;
+  await checkTrip('21:30', 'Home', 'Zoo &amp Co');
+  check(await waitFor(`${headline} === 'Leave by 7:35 PM'`), 'freezing only later, frost moves the leave-by time');
+  check(
+    await evaluate(`${details}.includes('The leave-by time includes your 10 min buffer and 10 min to clear frost.') && ${details}.includes('Leaving now would arrive about 7:42 PM.')`),
+    'freezing only later, only the leave-by time mentions frost',
+  );
+
+  // A 15 minute buffer with frost: every time names the 10 frost minutes and
+  // the 15 minute buffer apart. Still 6:30 PM; every hour freezing.
+  weatherMode = 'freezing';
+  await send('Page.navigate', { url: `http://127.0.0.1:${portOf(buffered)}/` });
+  await waitFor("document.readyState === 'complete' && document.querySelectorAll('#trip-from option').length > 1");
+  await checkTrip('', 'North', 'South');
+  check(await waitFor(`${headline} === '1 hr 12 min to South, plus 10 min to clear frost. Leave now to arrive about 7:52 PM.'`), 'with a 15 minute buffer, the headline counts the 10 frost minutes');
+  await checkTrip('22:30', 'North', 'South');
+  check(await waitFor(`${headline} === 'Leave by 8:30 PM'`), 'with a 15 minute buffer, frost still takes 10 minutes off the leave-by time');
+  check(
+    await evaluate(`${details}.includes('The leave-by time includes your 15 min buffer and 10 min to clear frost.') && ${details}.includes('Leaving now would arrive about 7:52 PM, after 10 min clearing frost.')`),
+    'the buffer and the frost minutes are each named with their own number',
+  );
+  await checkTrip('19:30', 'North', 'South');
+  check(await waitFor(`${headline} === "Leave now. You'll arrive about 22 min late, at 7:52 PM."`), 'late with a 15 minute buffer, the arrival counts the 10 frost minutes');
+  check(await evaluate(`${details}.includes('That arrival counts 10 min to clear frost first.')`), 'and the details name the 10 frost minutes, not the buffer');
+
   check(writes.length >= 6 && writes.every((w) => w.method === 'DELETE' || w.type === 'application/json'), 'every save is sent as JSON');
   // The browser logs each refused request (400, 409, 422) itself: expected.
   const unexpected = errors.filter((e) => !/status of (400|409|422)/.test(e));
@@ -355,12 +478,13 @@ try {
   ws.close();
 } finally {
   browser.kill();
-  for (const s of [server, bare]) {
+  for (const s of [server, bare, buffered]) {
     s.closeAllConnections();
     await new Promise((r) => s.close(r));
   }
   db.close();
   bareDb.close();
+  bufferDb.close();
   await sleep(500);
   rmSync(work, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
 }

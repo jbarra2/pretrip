@@ -7,7 +7,7 @@ import path from 'node:path';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import { ROUTE_CACHE_MAX, ROUTE_CACHE_MS } from '../src/trip.ts';
 import type { FetchLike } from '../src/upstream.ts';
-import { fakeRoutes, json, KEY_SPELLINGS, NOW, ROUTE_PATH, routeBody, seedPlace, start, type Harness, type StartOptions } from './helpers.ts';
+import { fakeNws, fakeRoutes, json, KEY_SPELLINGS, NOW, ROUTE_PATH, routeBody, seedPlace, start, type Harness, type StartOptions } from './helpers.ts';
 
 const open: Harness[] = [];
 afterEach(async () => {
@@ -30,6 +30,9 @@ const trip = (h: Harness, query: string, headers: Record<string, string> = {}) =
 const nothingKept = { time_zone: null, nws_hourly_url: null, nws_checked_at: null };
 const routeCalls = (h: Harness) => h.calls.filter((u) => ROUTE_PATH.test(u.pathname));
 
+// A made-up NWS that is 45 degrees F every hour, so no leave-by time gets frost minutes.
+const aboveFreezing = fakeNws({ hour: () => ({ temperature: 45 }) });
+
 function movableClock(start = NOW) {
   let t = start.getTime();
   return { now: () => new Date(t), advance: (ms: number) => (t += ms) };
@@ -51,12 +54,14 @@ describe('the trip if you leave now', () => {
         travelMinutes: 72,
         trafficMinutes: 12,
         miles: 25,
+        extraMinutes: 0,
         arrival: { at: '2026-12-08T20:12:00.000Z', time: '12:12 PM', day: 'Tue, Dec 8', today: true },
       },
       weather: {
         start: { place: 'Home', when: 'now', at: '2026-12-08T19:00:00.000Z', time: '11:00 AM', day: 'Tue, Dec 8', today: true, temperatureF: 49, rainChance: 20, windMph: 8, summary: 'Mostly Cloudy' },
         end: { place: 'Work', when: 'arrive', at: '2026-12-08T20:12:00.000Z', time: '12:12 PM', day: 'Tue, Dec 8', today: true, temperatureF: 50, rainChance: 20, windMph: 8, summary: 'Mostly Cloudy' },
       },
+      wear: [{ kind: 'jacket', place: 'Home', temperatureF: 49 }],
       sources: { arriveByRoute: null, leaveNowRoute: 'ok', startWeather: 'ok', endWeather: 'ok' },
       notes: [],
     });
@@ -114,6 +119,7 @@ describe('the trip if you leave now', () => {
       travelMinutes: 48,
       trafficMinutes: 7,
       miles: 31.2,
+      extraMinutes: 0,
       arrival: { at: '2026-12-08T19:48:00.000Z', time: '11:48 AM', day: 'Tue, Dec 8', today: true },
     });
   });
@@ -134,6 +140,7 @@ describe('leaving by an arrive-by time', () => {
       today: true,
       minutesFromNow: 285,
       travelMinutes: 95,
+      extraMinutes: 0,
     });
     expect(res.body.now).toMatchObject({ travelMinutes: 72, trafficMinutes: 12 });
     expect(res.body.sources).toEqual({ arriveByRoute: 'ok', leaveNowRoute: 'ok', startWeather: 'ok', endWeather: 'ok' });
@@ -212,6 +219,7 @@ describe('leaving by an arrive-by time', () => {
       arrival: { at: '2026-12-08T20:12:00.000Z', time: '12:12 PM', day: 'Tue, Dec 8', today: true },
       lateMinutes: 12,
       spareMinutes: 0,
+      extraMinutes: 0,
     });
   });
 
@@ -477,7 +485,7 @@ describe('when TomTom is not there', () => {
     const ok = fakeRoutes();
     const { h, home, work } = await harness({ fetch: async (u, i) => (u.searchParams.has('arriveAt') ? ok(u, i) : json({}, 503)) });
     const res = await trip(h, `from=${home}&to=${work}&arriveBy=12:00`);
-    expect(res.body.leave).toEqual({ kind: 'leave-now', arrival: null, lateMinutes: null, spareMinutes: null });
+    expect(res.body.leave).toEqual({ kind: 'leave-now', arrival: null, lateMinutes: null, spareMinutes: null, extraMinutes: 0 });
   });
 
   const arrival = new Date(NOW.getTime() + 30 * MINUTE);
@@ -529,15 +537,16 @@ describe('when TomTom is not there', () => {
 
   test('an arrive-by route up to 5 minutes late is used, leaving that much earlier so the whole buffer is kept', async () => {
     // TomTom arrives 5:35 and leaves 4:35. Leaving 5 minutes earlier arrives
-    // 5:30, and the 10 minute buffer comes off that: leave by 4:20.
-    const { h, home, work } = await harness({ fetch: arrivingOff(5) });
+    // 5:30, and the 10 minute buffer comes off that: leave by 4:20. (Above
+    // freezing, so no frost time: the made-up NWS is 30 F at 4 PM.)
+    const { h, home, work } = await harness({ fetch: arrivingOff(5), nws: aboveFreezing });
     const res = await trip(h, `from=${home}&to=${work}&arriveBy=17:30`);
     expect(res.body.leave).toMatchObject({ kind: 'leave-by', time: '4:20 PM', travelMinutes: 60 });
   });
 
   test('an arrive-by route up to 5 minutes early is used as it is', async () => {
-    // TomTom arrives 5:25 and leaves 4:25: leave by 4:15.
-    const { h, home, work } = await harness({ fetch: arrivingOff(-5) });
+    // TomTom arrives 5:25 and leaves 4:25: leave by 4:15 (above freezing).
+    const { h, home, work } = await harness({ fetch: arrivingOff(-5), nws: aboveFreezing });
     const res = await trip(h, `from=${home}&to=${work}&arriveBy=17:30`);
     expect(res.body.leave).toMatchObject({ kind: 'leave-by', time: '4:15 PM' });
   });

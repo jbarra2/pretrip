@@ -182,3 +182,35 @@ What I set out to build, what I asked the agent (Claude Code) for, what was deci
 **Dropped:** nothing from the plan. Weather alerts stay in the Should list.
 
 **Result:** the weather at both ends is done and checked live with sample places, pending my own check with real places. **Next:** what to wear or bring.
+
+## 2026-12-12: what to wear or bring
+
+**Asked the agent for:** to automate the rest of the project as far as it can, running the checks and tests itself, with as little of my time as possible; then the next Must item, what to wear or bring.
+
+**Built:** the Trip check card now has a "Wear or bring" list under the weather, from the plan's rules: a rain jacket or umbrella when the chance of rain is 40% or more at either end, a jacket below 50 degrees F, water above 85 degrees F, a wind warning at 25 mph or more, and frost when it's 32 degrees F or colder where I start when I leave. Frost adds 10 minutes to clear the windshield: the leave-by time is 10 minutes earlier, or, leaving now, the arrival is 10 minutes later, and every time that includes them says so. Each item names the place it's about, such as a jacket for Work when it's 31 degrees F there, and with mild weather the list says there's nothing extra. Every threshold is in one file, `src/wear-rules.ts`.
+
+**Decided:**
+
+- **Frost is judged at the time I'd leave without it.** The 10 minutes move the leave-by time, which would change the hour frost is judged at; judging it first at the time without them settles that, and the weather shown is still for when I really leave. If the 10 minutes push the leave-by time into the past, the answer is to leave now, and the arrival counts them, even if it isn't freezing at this very minute: near the edge of an hour, the earlier answer is the safer one. The trip-if-I-leave-now figures then count them too, so the two arrivals agree. (Raised by the first test review.)
+- **Leaving now is judged separately.** With an arrive-by time, the "leaving now would arrive" line counts frost only if it's freezing now, even when the leave-by time later isn't, and the reverse.
+- **Only numbers decide,** the temperature, the chance of rain and the wind, never the forecast's words, and nothing from the forecast but those numbers goes into the list. An unknown chance of rain asks for nothing.
+- **Each item names one place:** the end where it's wettest, windiest, coldest or hottest, the start on a tie. Rain, wind, cold and heat count at either end; frost only where I start.
+- **With no forecast where I start, there's no frost time,** and the list comes from the destination alone. With no weather at either end, there's no list.
+- The leave-by details now say "The leave-by time includes your 10 min buffer", where they used to say "Includes your 10 min buffer" right after the drive time, which read as if the drive included it.
+
+**How it was verified:**
+
+- `npm run verify`: the type-check and 561 offline tests, 45 of them new: each rule just below and just above its threshold, which end each item names, and over HTTP every frost case above (the hour edges around the buffer and around TomTom arriving late, frost pushing the leave-by time into the past, already late, no arrive-by time, a failed forecast and one that stops early), that frost costs no extra TomTom request, and that a forecast's words never reach the list.
+- `npm run test:browser`: 92 checks in headless Edge, 31 of them new: every item's wording, the frost wording in each time where it belongs and its absence where it doesn't (including freezing now but not later, the reverse, and a buffer other than the 10 frost minutes), the list put away when the weather fails, and a place name shown in the list exactly as typed.
+- Deliberate breaks: every one of 70 breaks of a protection made a test fail: 45 at first, then 13, 4 and 8 more for the gaps the test reviews found, each run after the same tests passed on the unbroken code.
+- A live check on 2026-12-12 against the real TomTom and weather service, from a temporary database with sample places: a night start where it was 26 degrees F got frost, and a leave-by time 10 minutes earlier than the buffer alone gives; rain, cold and no-frost trips gave the right lists; every source worked and there were no notes.
+- A walk of the card in a real browser at three widths, light and dark, for six trips including all five items at once, frost leaving by, now and late, nothing extra, and a start with no forecast: no sideways scrolling, no accessibility or contrast failures, and the keyboard order unchanged.
+- Independent reviews:
+  - Round 1: the security review found nothing at High or Medium. The test review found that the page's rain, wind and water lines were never shown in a browser test, that the frost wording was checked only where it belongs and never where it must not appear, the edge where frost pushes the leave-by time into the past (decided above), and three smaller gaps.
+  - Round 2: the security review again found nothing at High or Medium. The test review found that no test told frost judged after the buffer from frost judged at TomTom's departure, and that the browser never had frost now but not later, or the reverse.
+  - Round 3, of the tests only, since the security reviews were clean and only tests had changed: that the frost minutes and the buffer were both 10 in every frost test, so one could stand in for the other unnoticed, and smaller gaps around a missing route and the list being shown when it says there is nothing extra.
+  - Each finding now has a test, proven by breaking the code on purpose.
+
+**Dropped:** nothing from the plan.
+
+**Result:** what to wear or bring is done and checked live with sample places, pending my own check with real places. **Next:** timeouts, per-source failures, caching and the daily limit (the last Must item).

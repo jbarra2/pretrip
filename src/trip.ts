@@ -3,7 +3,9 @@
 // It asks TomTom for a route leaving now (trip time, traffic, arrival) and,
 // with an arrive-by time, for a route arriving then (when to leave). Each
 // route is kept for 3 minutes. It also gives the weather at the start when
-// you leave, and at the destination when you arrive, from NWS. If a route or
+// you leave, and at the destination when you arrive, from NWS, and what to
+// wear or bring for it (frost adds minutes to clear the windshield, which
+// move the leave-by time earlier or the arrival later). If a route or
 // the weather can't be had, the answer still comes back, with that part
 // empty and a plain note saying why.
 //
@@ -23,6 +25,7 @@ import type { PlacePoint, PlaceStore } from './places.ts';
 import { clock, DEFAULT_TIME_ZONE, dayLabel, nextAt, rfc3339, sameDay } from './time.ts';
 import { TomTomError, type Route, type TomTom } from './tomtom.ts';
 import type { ForecastResult, PointResult, WeatherService } from './weather.ts';
+import { frostMinutes, wearOrBring } from './wear.ts';
 
 export const ROUTE_CACHE_MS = 3 * 60_000;
 export const ROUTE_CACHE_MAX = 100;
@@ -161,34 +164,56 @@ export function tripRouter(deps: {
     fail(arr, 'Leave-by time', 'arrive-by');
     fail(cur, 'Traffic', 'leave-now');
 
+    // Frost: if it's freezing where you start when you leave, clearing the
+    // windshield takes extra minutes before driving off. The temperature is
+    // the start's forecast for that hour; with none, there's no frost time.
+    const frostAt = (when: Date) => frostMinutes(fromForecast.ok ? hourAt(fromForecast.hours, when)?.temperatureF : undefined);
+    // Leaving now, it's judged now.
+    const frostNow = frostAt(t);
+
     let lb: LeaveBy | undefined;
+    // The frost minutes in the plan: in the leave-by time, or in the arrival
+    // when leaving now.
+    let frost = frostNow;
     if (arr?.ok && arriveAt) {
-      lb = leaveBy({
-        now: t,
-        arriveBy: arriveAt,
-        tomtomDeparture: arr.route.departure,
-        tomtomArrival: arr.route.arrival,
-        bufferMinutes,
-        extraMinutes: 0,
-        travelNowSeconds: cur.ok ? cur.route.travelSeconds : undefined,
-      });
+      const plan = (extraMinutes: number) =>
+        leaveBy({
+          now: t,
+          arriveBy: arriveAt,
+          tomtomDeparture: arr.route.departure,
+          tomtomArrival: arr.route.arrival,
+          bufferMinutes,
+          extraMinutes,
+          travelNowSeconds: cur.ok ? cur.route.travelSeconds : undefined,
+        });
+      // Frost moves the leave-by time, which picks the hour frost is judged
+      // at. So it is judged at the time you'd leave without it, and the
+      // minutes then move that time earlier. No extra route is asked for.
+      const without = plan(0);
+      frost = frostAt(without.kind === 'leave-by' ? without.leaveBy : t);
+      lb = frost > 0 ? plan(frost) : without;
     }
     const leave =
       lb === undefined
         ? null
         : lb.kind === 'leave-by'
-          ? { kind: lb.kind, ...at(lb.leaveBy, fromZone), minutesFromNow: lb.minutesFromNow, travelMinutes: minutes((arr as Got & { ok: true }).route.travelSeconds) }
-          : { kind: lb.kind, arrival: lb.arrival ? at(lb.arrival, toZone) : null, lateMinutes: lb.lateMinutes ?? null, spareMinutes: lb.spareMinutes ?? null };
+          ? { kind: lb.kind, ...at(lb.leaveBy, fromZone), minutesFromNow: lb.minutesFromNow, travelMinutes: minutes((arr as Got & { ok: true }).route.travelSeconds), extraMinutes: frost }
+          : { kind: lb.kind, arrival: lb.arrival ? at(lb.arrival, toZone) : null, lateMinutes: lb.lateMinutes ?? null, spareMinutes: lb.spareMinutes ?? null, extraMinutes: frost };
 
     // From now, not from when the route was fetched, so a cached route still
-    // gives the right arrival.
-    const arrivalNow = cur.ok ? new Date(t.getTime() + cur.route.travelSeconds * 1000) : undefined;
+    // gives the right arrival. Clearing frost comes first. When the plan is to
+    // leave now, leaving now counts the plan's frost minutes, so the two
+    // arrivals agree even when frost was judged at a leave-by time that it
+    // then pushed into the past.
+    const nowFrost = lb?.kind === 'leave-now' ? frost : frostNow;
+    const arrivalNow = cur.ok ? new Date(t.getTime() + nowFrost * 60_000 + cur.route.travelSeconds * 1000) : undefined;
     const nowTrip =
       cur.ok && arrivalNow
         ? {
             travelMinutes: minutes(cur.route.travelSeconds),
             trafficMinutes: cur.route.trafficSeconds === undefined ? null : minutes(cur.route.trafficSeconds),
             miles: Math.round((cur.route.lengthMeters / 1609.344) * 10) / 10,
+            extraMinutes: nowFrost,
             arrival: at(arrivalNow, toZone),
           }
         : null;
@@ -234,6 +259,7 @@ export function tripRouter(deps: {
       leave,
       now: nowTrip,
       weather: { start: start.weather, end: end.weather },
+      wear: wearOrBring(start.weather, end.weather, frost),
       sources: { arriveByRoute: arr ? status(arr) : null, leaveNowRoute: status(cur), startWeather: start.status, endWeather: end.status },
       notes: [...notes],
     });

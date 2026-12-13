@@ -225,9 +225,14 @@ button:disabled {
   margin-bottom: 0.25rem;
 }
 
-.weather h3 {
+.weather h3,
+.wear h3 {
   margin: 0 0 0.5rem;
   font-size: 1rem;
+}
+
+.wear-list li {
+  overflow-wrap: anywhere;
 }
 
 .weather-list {
