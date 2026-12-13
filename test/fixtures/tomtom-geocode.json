@@ -1,0 +1,46 @@
+{
+  "summary": {
+    "query": "500 sample way exampleville wa",
+    "queryType": "NON_NEAR",
+    "queryTime": 12,
+    "numResults": 1,
+    "offset": 0,
+    "totalResults": 1,
+    "fuzzyLevel": 1
+  },
+  "results": [
+    {
+      "type": "Point Address",
+      "id": "made-up-id-for-tests",
+      "score": 9.5,
+      "matchConfidence": {
+        "score": 1
+      },
+      "address": {
+        "streetNumber": "500",
+        "streetName": "Sample Way",
+        "municipality": "Exampleville",
+        "countrySubdivision": "WA",
+        "postalCode": "98000",
+        "countryCode": "US",
+        "country": "United States",
+        "countryCodeISO3": "USA",
+        "freeformAddress": "500 Sample Way, Exampleville, WA 98000"
+      },
+      "position": {
+        "lat": 47.12345,
+        "lon": -122.54321
+      },
+      "viewport": {
+        "topLeftPoint": {
+          "lat": 47.124,
+          "lon": -122.545
+        },
+        "btmRightPoint": {
+          "lat": 47.122,
+          "lon": -122.541
+        }
+      }
+    }
+  ]
+}

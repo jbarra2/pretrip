@@ -1,0 +1,30 @@
+{
+  "name": "pretrip",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Check before you drive: when to leave, weather at both ends, what to bring, and what's on the road",
+  "type": "module",
+  "engines": {
+    "node": ">=24.2.0 <25"
+  },
+  "scripts": {
+    "start": "node --env-file-if-exists=.env src/server.ts",
+    "check:apis": "node --env-file=.env scripts/check-apis.ts",
+    "test": "vitest run",
+    "test:browser": "node --import ./test/setup.ts test/browser/page.ts",
+    "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.public.json",
+    "verify": "npm run typecheck && npm test"
+  },
+  "dependencies": {
+    "better-sqlite3": "13.2.0",
+    "express": "5.3.0",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@types/better-sqlite3": "9.6.0",
+    "@types/express": "5.0.6",
+    "@types/node": "24.19.4",
+    "typescript": "7.0.2",
+    "vitest": "5.1.2"
+  }
+}

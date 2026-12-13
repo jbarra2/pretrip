@@ -1,0 +1,265 @@
+{
+  "@context": [
+    "https://geojson.org/geojson-ld/geojson-context.jsonld",
+    {
+      "@version": "1.1",
+      "wx": "https://api.weather.gov/ontology#",
+      "@vocab": "https://api.weather.gov/ontology#"
+    }
+  ],
+  "type": "FeatureCollection",
+  "features": [
+    {
+      "id": "https://api.weather.gov/alerts/urn:oid:2.49.0.1.840.0.547b52855b691be5dac7f04ac1589a4db54a89cd.001.1",
+      "type": "Feature",
+      "geometry": null,
+      "properties": {
+        "@id": "https://api.weather.gov/alerts/urn:oid:2.49.0.1.840.0.547b52855b691be5dac7f04ac1589a4db54a89cd.001.1",
+        "@type": "wx:Alert",
+        "id": "urn:oid:2.49.0.1.840.0.547b52855b691be5dac7f04ac1589a4db54a89cd.001.1",
+        "areaDesc": "Mason, WA",
+        "geocode": {
+          "SAME": [
+            "053045"
+          ],
+          "UGC": [
+            "WAC045"
+          ]
+        },
+        "affectedZones": [
+          "https://api.weather.gov/zones/county/WAC045"
+        ],
+        "references": [],
+        "sent": "2026-12-12T14:57:00-08:00",
+        "effective": "2026-12-12T14:57:00-08:00",
+        "onset": "2026-12-13T22:00:00-08:00",
+        "expires": "2026-12-13T04:00:00-08:00",
+        "ends": "2026-12-16T04:00:00-08:00",
+        "status": "Actual",
+        "messageType": "Alert",
+        "category": "Met",
+        "severity": "Severe",
+        "certainty": "Possible",
+        "urgency": "Future",
+        "event": "Flood Watch",
+        "sender": "nws-sender-removed",
+        "senderName": "NWS Seattle WA",
+        "headline": "Flood Watch issued December 12 at 2:57PM PST until December 16 at 4:00AM PST by NWS Seattle WA",
+        "description": "Another round of atmospheric river systems will be arriving late\nSunday night, lasting through Tuesday. The Olympic basin is expected\nto see two to three more inches of rain through Tuesday, leading to\nadditional rises on the Skokomish River.\n\n* WHAT...Flooding caused by excessive rainfall continues to be\npossible.\n\n* WHERE...A portion of northwest Washington, including the following\ncounty, Mason.\n\n* WHEN...From Sunday evening through late Tuesday night.\n\n* IMPACTS...Excessive runoff may result in flooding of rivers,\ncreeks, streams, and other low-lying and flood-prone locations.\n\n* ADDITIONAL DETAILS...\n- Flow on the Skokomish river will remain elevated through Sunday,\nwith additional rises expected Sunday night into early next week\ndue to additional rounds of rainfall expected with the\natmospheric river systems that are forecast to impact the area.\n- http://www.weather.gov/safety/flood",
+        "instruction": "You should monitor later forecasts and be alert for possible Flood\nWarnings. Those living in areas prone to flooding should be prepared\nto take action should flooding develop.",
+        "response": "Prepare",
+        "note": null,
+        "parameters": {
+          "AWIPSidentifier": [
+            "FFASEW"
+          ],
+          "WMOidentifier": [
+            "WGUS66 KSEW 122257"
+          ],
+          "NWSheadline": [
+            "FLOOD WATCH REMAINS IN EFFECT FROM SUNDAY EVENING THROUGH LATE TUESDAY NIGHT"
+          ],
+          "BLOCKCHANNEL": [
+            "EAS",
+            "NWEM",
+            "CMAS"
+          ],
+          "EAS-ORG": [
+            "WXR"
+          ],
+          "VTEC": [
+            "/O.CON.KSEW.FA.A.0015.261214T0600Z-261216T1200Z/"
+          ],
+          "eventEndingTime": [
+            "2026-12-16T04:00:00-08:00"
+          ],
+          "expiredReferences": [
+            "nws-sender-removed,urn:oid:2.49.0.1.840.0.29aaf8eba6e2cfde3c500b89177263512765a20c.001.1,2026-12-12T01:01:00-08:00"
+          ]
+        },
+        "scope": "Public",
+        "code": "IPAWSv1.0",
+        "language": "en-US",
+        "web": "http://www.weather.gov",
+        "eventCode": {
+          "SAME": [
+            "FFA"
+          ],
+          "NationalWeatherService": [
+            "FAA"
+          ]
+        }
+      }
+    },
+    {
+      "id": "https://api.weather.gov/alerts/urn:oid:2.49.0.1.840.0.4c26798843c2484438912eb512c514c403cb1bf5.001.1",
+      "type": "Feature",
+      "geometry": null,
+      "properties": {
+        "@id": "https://api.weather.gov/alerts/urn:oid:2.49.0.1.840.0.4c26798843c2484438912eb512c514c403cb1bf5.001.1",
+        "@type": "wx:Alert",
+        "id": "urn:oid:2.49.0.1.840.0.4c26798843c2484438912eb512c514c403cb1bf5.001.1",
+        "areaDesc": "Cascades of Southern King County; Cascades of Pierce and Lewis Counties",
+        "geocode": {
+          "SAME": [
+            "053033",
+            "053053",
+            "053041"
+          ],
+          "UGC": [
+            "WAZ303",
+            "WAZ304"
+          ]
+        },
+        "affectedZones": [
+          "https://api.weather.gov/zones/forecast/WAZ303",
+          "https://api.weather.gov/zones/forecast/WAZ304"
+        ],
+        "references": [],
+        "sent": "2026-12-12T14:34:00-08:00",
+        "effective": "2026-12-12T14:34:00-08:00",
+        "onset": "2026-12-12T22:00:00-08:00",
+        "expires": "2026-12-12T22:45:00-08:00",
+        "ends": "2026-12-13T19:00:00-08:00",
+        "status": "Actual",
+        "messageType": "Alert",
+        "category": "Met",
+        "severity": "Moderate",
+        "certainty": "Likely",
+        "urgency": "Expected",
+        "event": "Winter Weather Advisory",
+        "sender": "nws-sender-removed",
+        "senderName": "NWS Seattle WA",
+        "headline": "Winter Weather Advisory issued December 12 at 2:34PM PST until December 13 at 7:00PM PST by NWS Seattle WA",
+        "description": "* WHAT...Snow expected. Total snow accumulations between 6 to 12\ninches for areas above 4,000 ft. Winds gusting as high as 30 to 40\nmph.\n\n* WHERE...Cascades of Pierce and Lewis Counties and Cascades of\nSouthern King County.\n\n* WHEN...From 10 PM this evening to 7 PM PST Sunday.\n\n* IMPACTS...Travel could be very difficult. Gusty winds could bring\ndown tree branches.\n\n* ADDITIONAL DETAILS...Periods of moderate snow expected in lower\nelevations with accumulations between 3 to 6 inches possible\nincluding Snoqualmie Pass.",
+        "instruction": "Slow down and use caution while traveling. The latest road conditions\nfor the state you are calling from can be obtained by calling 5 1 1.",
+        "response": "Execute",
+        "note": null,
+        "parameters": {
+          "AWIPSidentifier": [
+            "WSWSEW"
+          ],
+          "WMOidentifier": [
+            "WWUS46 KSEW 122234"
+          ],
+          "NWSheadline": [
+            "WINTER WEATHER ADVISORY IN EFFECT FROM 10 PM THIS EVENING TO 7 PM PST SUNDAY"
+          ],
+          "BLOCKCHANNEL": [
+            "EAS",
+            "NWEM",
+            "CMAS"
+          ],
+          "VTEC": [
+            "/O.EXB.KSEW.WW.Y.0021.261213T0600Z-261214T0300Z/"
+          ],
+          "eventEndingTime": [
+            "2026-12-13T19:00:00-08:00"
+          ]
+        },
+        "scope": "Public",
+        "code": "IPAWSv1.0",
+        "language": "en-US",
+        "web": "http://www.weather.gov",
+        "eventCode": {
+          "SAME": [
+            "NWS"
+          ],
+          "NationalWeatherService": [
+            "WWY"
+          ]
+        }
+      }
+    },
+    {
+      "id": "https://api.weather.gov/alerts/urn:oid:2.49.0.1.840.0.4c26798843c2484438912eb512c514c403cb1bf5.002.1",
+      "type": "Feature",
+      "geometry": null,
+      "properties": {
+        "@id": "https://api.weather.gov/alerts/urn:oid:2.49.0.1.840.0.4c26798843c2484438912eb512c514c403cb1bf5.002.1",
+        "@type": "wx:Alert",
+        "id": "urn:oid:2.49.0.1.840.0.4c26798843c2484438912eb512c514c403cb1bf5.002.1",
+        "areaDesc": "Cascades of Whatcom and Skagit Counties; Cascades of Snohomish and Northern King Counties",
+        "geocode": {
+          "SAME": [
+            "053073",
+            "053057",
+            "053061",
+            "053033"
+          ],
+          "UGC": [
+            "WAZ301",
+            "WAZ302"
+          ]
+        },
+        "affectedZones": [
+          "https://api.weather.gov/zones/forecast/WAZ301",
+          "https://api.weather.gov/zones/forecast/WAZ302"
+        ],
+        "references": [
+          {
+            "@id": "https://api.weather.gov/alerts/urn:oid:2.49.0.1.840.0.38cb685c316681817bee4748ff9b564520680dd1.001.2",
+            "identifier": "urn:oid:2.49.0.1.840.0.38cb685c316681817bee4748ff9b564520680dd1.001.2",
+            "sender": "nws-sender-removed",
+            "sent": "2026-12-12T12:23:00-08:00"
+          }
+        ],
+        "sent": "2026-12-12T14:34:00-08:00",
+        "effective": "2026-12-12T14:34:00-08:00",
+        "onset": "2026-12-12T22:00:00-08:00",
+        "expires": "2026-12-12T22:45:00-08:00",
+        "ends": "2026-12-13T22:00:00-08:00",
+        "status": "Actual",
+        "messageType": "Update",
+        "category": "Met",
+        "severity": "Moderate",
+        "certainty": "Likely",
+        "urgency": "Expected",
+        "event": "Winter Weather Advisory",
+        "sender": "nws-sender-removed",
+        "senderName": "NWS Seattle WA",
+        "headline": "Winter Weather Advisory issued December 12 at 2:34PM PST until December 13 at 10:00PM PST by NWS Seattle WA",
+        "description": "* WHAT...Snow expected. Total snow accumulations between 8 to 12\ninches. Winds gusting as high as 30 mph.\n\n* WHERE...Cascades of Snohomish and Northern King Counties and\nCascades of Whatcom and Skagit Counties.\n\n* WHEN...From 10 PM this evening to 10 PM PST Sunday.\n\n* IMPACTS...Travel could be very difficult. Gusty winds could bring\ndown tree branches.",
+        "instruction": "Slow down and use caution while traveling. The latest road conditions\nfor the state you are calling from can be obtained by calling 5 1 1.",
+        "response": "Execute",
+        "note": null,
+        "parameters": {
+          "AWIPSidentifier": [
+            "WSWSEW"
+          ],
+          "WMOidentifier": [
+            "WWUS46 KSEW 122234"
+          ],
+          "NWSheadline": [
+            "WINTER WEATHER ADVISORY REMAINS IN EFFECT FROM 10 PM THIS EVENING TO 10 PM PST SUNDAY"
+          ],
+          "BLOCKCHANNEL": [
+            "EAS",
+            "NWEM",
+            "CMAS"
+          ],
+          "VTEC": [
+            "/O.CON.KSEW.WW.Y.0021.261213T0600Z-261214T0600Z/"
+          ],
+          "eventEndingTime": [
+            "2026-12-13T22:00:00-08:00"
+          ]
+        },
+        "scope": "Public",
+        "code": "IPAWSv1.0",
+        "language": "en-US",
+        "web": "http://www.weather.gov",
+        "eventCode": {
+          "SAME": [
+            "NWS"
+          ],
+          "NationalWeatherService": [
+            "WWY"
+          ]
+        }
+      }
+    }
+  ],
+  "title": "Current watches, warnings, and advisories for Washington",
+  "updated": "2026-12-13T03:07:56+00:00"
+}

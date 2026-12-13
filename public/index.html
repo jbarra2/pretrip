@@ -1,0 +1,91 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>Pretrip</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/style.css">
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+  <header class="top">
+    <h1>Pretrip</h1>
+    <p class="tagline">Check before you drive.</p>
+  </header>
+
+  <main>
+    <div id="notes" class="notes" role="status" aria-live="polite"></div>
+
+    <section class="card" aria-labelledby="trip-heading">
+      <h2 id="trip-heading">Trip check</h2>
+      <p id="trip-need-places" class="hint">Save at least two places below to check a trip.</p>
+      <form id="trip-form" class="trip-form" autocomplete="off" hidden>
+        <div class="field-row">
+          <div class="field">
+            <label for="trip-from">From</label>
+            <select id="trip-from" name="from" required></select>
+          </div>
+          <div class="field">
+            <label for="trip-to">To</label>
+            <select id="trip-to" name="to" required></select>
+          </div>
+        </div>
+        <div class="field">
+          <label for="trip-arrive">Arrive by (optional)</label>
+          <input id="trip-arrive" name="arriveBy" type="time" aria-describedby="arrive-hint">
+          <p id="arrive-hint" class="hint">Leave it empty to see the trip if you leave now.</p>
+        </div>
+        <button type="submit" id="trip-button">Check trip</button>
+        <p id="trip-status" class="form-status" role="status" aria-live="polite"></p>
+      </form>
+      <div id="trip-result" class="trip-result" hidden>
+        <p id="trip-headline" class="headline"></p>
+        <ul id="trip-details" class="details"></ul>
+        <section id="trip-alerts" class="alerts" aria-labelledby="alerts-heading" hidden>
+          <h3 id="alerts-heading">Weather alerts</h3>
+          <ul id="trip-alerts-list" class="alerts-list"></ul>
+        </section>
+        <section id="trip-weather" class="weather" aria-labelledby="weather-heading" hidden>
+          <h3 id="weather-heading">Weather</h3>
+          <ul id="trip-weather-list" class="weather-list"></ul>
+        </section>
+        <section id="trip-wear" class="wear" aria-labelledby="wear-heading" hidden>
+          <h3 id="wear-heading">Wear or bring</h3>
+          <ul id="trip-wear-list" class="details wear-list"></ul>
+        </section>
+        <section id="trip-incidents" class="incidents" aria-labelledby="incidents-heading" hidden>
+          <h3 id="incidents-heading">On the way</h3>
+          <ul id="trip-incidents-list" class="details incidents-list"></ul>
+        </section>
+        <div id="trip-notes"></div>
+      </div>
+    </section>
+
+    <section class="card" aria-labelledby="places-heading">
+      <h2 id="places-heading">Saved places</h2>
+      <p id="places-empty" class="muted" hidden>No saved places yet. Add where you start and where you drive to.</p>
+      <p id="places-error" class="error" hidden></p>
+      <ul id="places-list" class="places"></ul>
+
+      <form id="add-place" class="add-place" method="post" autocomplete="off">
+        <h3>Add a place</h3>
+        <div class="field">
+          <label for="place-name">Name</label>
+          <input id="place-name" name="name" type="text" maxlength="40" required placeholder="Home" spellcheck="false">
+        </div>
+        <div class="field">
+          <label for="place-address">Address</label>
+          <input id="place-address" name="address" type="text" maxlength="200" required placeholder="Street, city and state" aria-describedby="address-hint" spellcheck="false">
+          <p id="address-hint" class="hint">Looked up once with TomTom when you save. Stored only on this computer.</p>
+        </div>
+        <button type="submit" id="add-button">Save place</button>
+        <p id="add-status" class="form-status" role="status" aria-live="polite"></p>
+      </form>
+    </section>
+
+    <p id="usage" class="hint usage" hidden></p>
+  </main>
+</body>
+</html>
