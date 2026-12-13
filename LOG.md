@@ -181,7 +181,7 @@ What I set out to build, what I asked the agent (Claude Code) for, what was deci
 
 **Dropped:** nothing from the plan. Weather alerts stay in the Should list.
 
-**Result:** the weather at both ends is done and checked live with sample places, pending my own check with real places. **Next:** what to wear or bring.
+**Result:** the weather at both ends is done, checked live with sample places and with my real places (confirmed 2026-12-13). **Next:** what to wear or bring.
 
 ## 2026-12-12: what to wear or bring
 
@@ -213,7 +213,7 @@ What I set out to build, what I asked the agent (Claude Code) for, what was deci
 
 **Dropped:** nothing from the plan.
 
-**Result:** what to wear or bring is done and checked live with sample places, pending my own check with real places. **Next:** timeouts, per-source failures, caching and the daily limit (the last Must item).
+**Result:** what to wear or bring is done, checked live with sample places and with my real places (confirmed 2026-12-13). **Next:** timeouts, per-source failures, caching and the daily limit (the last Must item).
 
 ## 2026-12-12: timeouts, failures, caching and the daily limit
 
@@ -250,7 +250,7 @@ What I set out to build, what I asked the agent (Claude Code) for, what was deci
 
 **Dropped:** nothing from the plan.
 
-**Result:** the Must list is done, pending my own check with real places. **Next:** the Should list: TomTom incidents near the route, NWS alerts at both ends, and the OpenAPI spec.
+**Result:** the Must list is done, and checked with my real places (confirmed 2026-12-13). **Next:** the Should list: TomTom incidents near the route, NWS alerts at both ends, and the OpenAPI spec.
 
 ## 2026-12-12: weather alerts at both ends
 
@@ -332,4 +332,4 @@ What I set out to build, what I asked the agent (Claude Code) for, what was deci
 
 **Dropped:** nothing from the plan.
 
-**Result:** incidents along the route are done and checked live with sample places, pending my own check with real places. **Next:** the OpenAPI spec, the last Should item, which needs a new dependency.
+**Result:** incidents along the route are done, checked live with sample places and with my real places (confirmed 2026-12-13). **Next:** the OpenAPI spec, the last Should item, which needs a new dependency.
